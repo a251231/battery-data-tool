@@ -165,17 +165,87 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import struct
           import subprocess
           import tempfile
+          import zipfile
+          import numpy as np
           import app_update
+          import cell_model
+          import plot_export
+          import plot_figures
 
           version = os.environ["BUILD_VERSION"]
           repo = os.environ["REPO_SLUG"]
           out_dir = Path("release_build") / "dist"
           exe = out_dir / f"BatteryDataTool-{version}-Windows-x64.exe"
+          zip_path = out_dir / f"BatteryDataTool-{version}-Windows-x64.zip"
           update_json = out_dir / "update.json"
 
           assert app_update.is_windows_x64(exe), "产物不是有效的 Windows x64 PE 可执行文件"
+
+          assert zip_path.is_file(), f"未找到发行压缩包: {zip_path}"
+          required_licenses = (
+              "许可证/galvaplot-LICENSE.txt",
+              "许可证/battery_reader-LICENSE.txt",
+              "许可证/matplotlib-LICENSE.txt",
+              "许可证/numpy-LICENSE.txt",
+              "许可证/pillow-LICENSE.txt",
+          )
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              names = set(zf.namelist())
+              for lic in required_licenses:
+                  assert lic in names, f"发行压缩包缺少许可证文件: {lic}"
+                  assert zf.getinfo(lic).file_size > 0, f"发行压缩包内许可证文件为空: {lic}"
+              assert "THIRD_PARTY_NOTICES.md" in names, "发行压缩包缺少 THIRD_PARTY_NOTICES.md"
+
+          # 验证科研作图引擎 4 种图表渲染与剪贴板 DIB 转换
+          t_parts, v_parts, i_parts, q_parts, e_parts, rid_parts = [], [], [], [], [], []
+          cycle_of_run, mode_of_run = {}, {}
+          t_cursor, rid = 0.0, 0
+          for cyc in (1, 2, 3):
+              for mode, v0, v1, curr, q_end in (
+                  ("cc_chg", 3.0, 4.2, 1.0, 1.2 - 0.02 * (cyc - 1)),
+                  ("cc_dchg", 4.2, 3.0, -1.0, 1.14 - 0.02 * (cyc - 1)),
+              ):
+                  rid += 1
+                  n = 60
+                  q_arr = np.linspace(0.0, q_end, n)
+                  t_arr = t_cursor + (q_arr / abs(curr)) * 3600.0
+                  t_cursor = float(t_arr[-1]) + 10.0
+                  frac = np.linspace(0.0, 1.0, n)
+                  u = 2.0 * frac - 1.0
+                  v_arr = v0 + (v1 - v0) * (0.5 + 0.5 * (0.25 * u + 0.75 * (u ** 3)))
+                  i_arr = np.full(n, curr)
+                  dq = np.diff(q_arr)
+                  e_arr = np.r_[0.0, np.cumsum(dq * 0.5 * (v_arr[1:] + v_arr[:-1]))]
+                  t_parts.append(t_arr); v_parts.append(v_arr); i_parts.append(i_arr)
+                  q_parts.append(q_arr); e_parts.append(e_arr)
+                  rid_parts.append(np.full(n, rid, dtype=np.int32))
+                  cycle_of_run[rid] = cyc
+                  mode_of_run[rid] = mode
+          smoke_cell = cell_model.assemble(
+              path="smoke_cell.cex",
+              source="smoke",
+              t=np.concatenate(t_parts),
+              V=np.concatenate(v_parts),
+              I=np.concatenate(i_parts),
+              Q=np.concatenate(q_parts),
+              E=np.concatenate(e_parts),
+              run_id=np.concatenate(rid_parts),
+              cycle_of_run=cycle_of_run,
+              mode_of_run=mode_of_run,
+              info={"mass_mg": 10.0},
+          )
+          smoke_series = [plot_figures.Series(cell=smoke_cell, label="Smoke-Cell")]
+          for kind in ("profiles", "cycling", "vt", "dqdv"):
+              with plot_figures.build(kind, smoke_series, {"p_cycles": "1, 2", "d_cycles": "2"}) as res:
+                  assert res.panels, f"图表 {kind} 未生成子图"
+                  png = plot_figures.render_png(res, dpi=100)
+                  assert png.startswith(b"\x89PNG\r\n\x1a\n"), f"图表 {kind} PNG 头无效"
+                  if kind == "profiles":
+                      dib = plot_export.png_to_dib(png)
+                      assert len(dib) > 40 and struct.unpack_from("<I", dib, 0)[0] >= 40, "DIB 头无效"
 
           manifest = json.loads(update_json.read_text(encoding="utf-8"))
           if repo == app_update.REPOSITORY:
@@ -201,7 +271,7 @@ jobs:
               batch = json.loads((runs[0] / "批次记录.json").read_text(encoding="utf-8"))
               assert batch["success"] == 1 and batch["failed"] == 0 and not batch["excel_errors"], batch
               assert len(batch["workbooks"]) == 1 and Path(batch["workbooks"][0]).is_file()
-          print("Packaged EXE smoke test passed.")
+          print("Packaged EXE, plot engine, DIB, and release license smoke tests passed.")
           '@ | python -
 
       - name: Upload build artifacts

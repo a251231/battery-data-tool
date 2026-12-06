@@ -1,6 +1,6 @@
 # 完整使用图解
 
-[返回首页](../README.md) · [下载程序和离线图片教程](https://github.com/culture-medium/battery-data-tool/releases/download/v0.5.7/BatteryDataTool-0.5.7-Windows-x64.zip)
+[返回首页](../README.md) · [下载程序和离线图片教程](https://github.com/a251231/battery-data-tool/releases/download/v0.6.0/BatteryDataTool-0.6.0-Windows-x64.zip)
 
 每张图只对应一个操作。下载包里的「使用图解.html」可离线翻页查看。
 

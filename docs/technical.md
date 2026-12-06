@@ -31,7 +31,7 @@ py -3.12 -m venv .build-venv
 .\build_integrated.ps1
 ```
 
-生成文件位于 `release_build/BatteryDataTool_<版本号>.exe`（如当前 0.5.7 为 `release_build/BatteryDataTool_057.exe`），PyInstaller 会收集 TkDnD 本地库及第三方许可证。
+生成文件位于 `release_build/BatteryDataTool_<版本号>.exe`（如当前 0.6.0 为 `release_build/BatteryDataTool_060.exe`），PyInstaller 会收集 TkDnD 本地库、`PIL.ImageTk`、`matplotlib.backends.backend_agg` 及第三方许可证，并显式排除 `PySide6`/`PyQt5`/`PyQt6`/`scipy`/`pandas`/`IPython`/`pytest`/`matplotlib.tests`/`numpy.testing` 等无关重型模块以控制体积。
 
 仓库同时配置了 GitHub Actions 工作流（`.github/workflows/build-exe.yml`）：推送到 `main`、发起 PR 或手动触发时会自动在 `windows-latest` 上运行单元测试、打包单文件 EXE 并上传构件；推送匹配代码版本的 `v*.*.*` 标签（或手动勾选发布开关）时会自动创建/更新 GitHub Release 并上传 `BatteryDataTool-<版本号>-Windows-x64.exe`、`.zip`、`SHA256.txt` 与供在线更新使用的 `update.json`。
 
@@ -58,12 +58,33 @@ py -3.12 -m venv .build-venv
 ## 项目结构
 
 - `neware_app.py`：程序入口。
-- `neware_extract.py`、`land_extract.py`、`land_statistics.py`：读取原始数据及核对循环口径。
+- `cell_model.py`：统一逐点电化学数据模型（`CellData` / `Step`，约定每步 `Q`/`E` 从 0 起步表示本步增量）。
+- `battery_extract.py`、`neware_extract.py`、`land_extract.py`、`land_statistics.py`、`land_tail.py`：新威（v2 / v17）与蓝电（16B / v5.0 32B）原始数据读取、循环口径核对、尾圈兜底及统一逐点读取 (`read_cell`)。
 - `neware_batch.py`、`neware_excel.py`：批处理、数值列和工作表导出。
+- `plot_textfmt.py`、`plot_analysis.py`、`plot_style.py`、`plot_figures.py`、`plot_export.py`：纯 Python（零 Qt/pyplot 依赖、线程安全）科研数据分析与作图引擎（4 类图表、dQ/dV、PNG/SVG/PDF/EPS/TIFF 原子保存、Origin 友好 Excel 导出及 Win32 `CF_DIB` 剪贴板复制）。
 - `text_extract.py`、`text_batch.py`：文本读取、CV 分圈/找峰及 Excel 写入。
-- `battery_view.py`、`text_panel.py`、`text_view.py`、`help_guide.py`、`ui_common.py`、`ui_table.py`：界面与图解说明。
+- `battery_view.py`、`plot_panel.py`、`plot_view.py`、`text_panel.py`、`text_view.py`、`help_guide.py`、`ui_common.py`、`ui_table.py`：界面、曲线作图工作区与图解说明。
 
 第三方组件说明与许可证见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 和 `许可证/`。
+
+## v0.6.0 新增格式、作图引擎与验证边界
+
+### 蓝电 v5.0 (32B) 与恒压充电 (`0x05`)
+
+- **格式与验证边界**：新增支持蓝电 v5.0 32 字节布局（文件头配置标识 `00000500`，`float32_v5`，已核验量程 `(0xe005, 0xc005)` / `(0xe005, 0xc014)`）以及 16B/32B 中的恒压充电工步码 `0x05`。上述二进制字段与换算规则已通过逐点数值积分（`∫|I|dt` 与 `dQ` 互校）、文件尾 `0xcc` 汇总块交叉比对（float32 精度一致）以及开源实现 `GalvaPlot` (MIT) / `battery_reader` (MIT) 交叉印证，但**尚未逐点对照蓝电官方 CSV 导出表**；重要实验数据仍建议与蓝电原厂软件导出表复核，程序在提取审计信息 `audit.verification_note` 中同步给出该提示。
+- **恒压充与跨静置补放不重复计数**：同一 `0x44` 循环标记下的恒压充续接（如 `0x76` → `0x05`）与跨静置补放（如 `0x75` → `0x70` 静置 → `0x75`）在循环统计中按相同循环标记归组并取末段末值，绝不将各段累计量重复相加；在逐点作图接口 `read_land_cell()` 中，同一循环标记的续接子工步自动扣除段首继承的累计容量/能量偏移（`base_Q` / `base_E`），使每个 `Step` 内的 `Q`/`E` 严格从 0 起步表示本步增量，确保下游循环表汇总不翻倍、充放电曲线拼接连续。
+- **起点与尾圈兜底**：当首工步静置与首充共用首个 `0x44` 循环标记时，允许首充 `native_cycle == 0` 起点并保持后续严格单调步进校验；32B v5.0 布局同样接入 `land_tail.py` 尾圈兜底逻辑（仅在可确认最后一圈边界且前缀完整通过校验时跳过异常尾圈）。
+
+### 新威 BTS 8.x v17 `.ndax` 与逐点读取
+
+- **双版本自动分流**：`neware_extract.py` 自动检查 `data.ndc` 类型与版本字节——v2/type 1 保持原有 BTSDA R3 严格核验逻辑不变；BTS 8.x v17（4096B 页 / 132B 页头，`data.ndc` + `data_runInfo.ndc` + `data_step.ndc`，适配自 MIT `GalvaPlot`）自动进入 v17 解析路径，覆盖 16 个已核验工步类型码，未知工步码、非整页截断及时间/累计量回退均显式报错。
+- **逐点读取 (`read_neware_cell` / `battery_extract.read_cell`)**：同时支持新威 v2 与 v17 逐点读取（v2 94B 电压/电流偏移核对自 BSD-3-Clause `NewareNDA` 并经积分互校）；作图模式下允许文件未填写活性物质质量（`mass_mg=None`），自动以 `mAh` 为单位直接绘图。
+
+### 新增依赖与科研作图引擎架构
+
+- **构建与运行依赖**：`requirements-build.txt` 新增锁定兼容 Windows x64 / Python 3.12 的 `numpy==2.2.6`、`matplotlib==3.10.5`、`pillow==11.3.0`，相应官方许可证全文随程序分发在 `许可证/` 目录。
+- **纯 Python 线程安全架构**：作图引擎（`plot_textfmt.py` / `plot_analysis.py` / `plot_style.py` / `plot_figures.py` / `plot_export.py`，适配自 MIT `GalvaPlot`）零 Qt / PySide6 / `pyplot` 依赖，全部通过 `matplotlib.figure.Figure` + `FigureCanvasAgg` 在样式锁保护下渲染，由后台线程解码与出图，主线程通过 `Pillow` (`PIL.ImageTk`) 缩放预览并在替换或关闭时调用 `FigureResult.close()` 释放内存。
+- **原子导出与剪贴板复制**：图像保存（PNG / SVG / PDF / EPS / TIFF）与作图数据 Excel（各子图 X/Y 曲线列 + 循环指标表 + 文件信息表）均采用同目录临时文件 + `os.replace` 原子写入；Windows 一键复制通过 `Pillow` 生成去掉 14 字节 BMP 文件头的 `CF_DIB` 字节流，并以 64 位安全 `ctypes` 调用 Win32 剪贴板 API，可直接粘贴到 PPT / Word。
 
 ## v0.5.7 的验证与尾圈兜底
 
