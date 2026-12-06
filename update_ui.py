@@ -72,7 +72,7 @@ class UpdateControls:
         feedback=getattr(self.root,'_feedback_dialog',None)
         if feedback and feedback.window.winfo_exists() and feedback.busy:
             self.status.set('等待反馈发送结束后安装');self.button.configure(text='安装更新并重启');return
-        if self.app.busy or self.app.text_panel.busy:
+        if self.app.busy or self.app.text_panel.busy or (getattr(self.app, 'plot_panel', None) and self.app.plot_panel.busy):
             self.status.set('更新已下载，处理结束后点击安装');self.button.configure(text='安装更新并重启');return
         if not self.staged or not Path(self.staged).is_file():
             self._clear_staged()

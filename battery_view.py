@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from neware_columns import DEFAULT_COLUMNS
+from plot_panel import PlotPanel
 from text_panel import TextPanel
 from ui_common import (BLUE, WHITE, configure_style, card, inner, file_table,
                        wrap_label, icon, SettingsPanel, separator, summary_bar, responsive_drop)
@@ -19,10 +20,11 @@ def build_view(app, root, directory, version, modes):
     tk.Label(brand,image=icon(root,'bolt',WHITE,28),background=BLUE,padx=5,pady=4).pack(side='left')
     ttk.Label(brand,text='电池数据处理工具',style='Brand.TLabel').pack(side='left',padx=12)
     sidebar=ttk.Frame(shell,width=194); sidebar.grid(row=1,column=0,sticky='ns',padx=(0,16)); sidebar.grid_propagate(False)
-    sidebar.columnconfigure(0,weight=1); sidebar.rowconfigure(3,weight=1)
+    sidebar.columnconfigure(0,weight=1); sidebar.rowconfigure(4,weight=1)
     app.notebook=ttk.Notebook(shell,style='Sidebar.TNotebook'); app.notebook.grid(row=1,column=1,sticky='nsew')
     page=ttk.Frame(app.notebook); page.columnconfigure(0,weight=1); page.rowconfigure(0,weight=1)
     app.notebook.add(page,text='电池文件提取')
+    app.plot_panel=PlotPanel(app.notebook,app,app.preferences); app.notebook.add(app.plot_panel,text='曲线作图')
     app.text_panel=TextPanel(app.notebook,directory,app.preferences); app.notebook.add(app.text_panel,text='TXT 转 Excel')
     help_page=ttk.Frame(app.notebook); app.notebook.add(help_page,text='使用说明')
     from help_guide import HelpGuide
@@ -31,22 +33,22 @@ def build_view(app, root, directory, version, modes):
     def open_help(mode,index=0):
         app.help_guide.choose(mode)
         if index: app.help_guide.move(index)
-        app.notebook.select(2)
+        app.notebook.select(3)
     app.text_panel.help_button.configure(command=lambda:open_help('text'))
     app.text_panel.examples_button.configure(command=lambda:open_help('text',1))
     def navigate(index):
         current=app.notebook.index('current')
-        if index==2 and current in (0,1):
-            open_help('text' if current==1 else 'battery')
+        if index==3 and current in (0,1,2):
+            open_help('text' if current==2 else 'battery')
         else:
             app.notebook.select(index)
     app.nav_buttons=[]
-    for i,(name,shape) in enumerate((('电池文件提取','folder'),('TXT 转 Excel','file'),('使用说明','help'))):
+    for i,(name,shape) in enumerate((('电池文件提取','folder'),('曲线作图','chart'),('TXT 转 Excel','file'),('使用说明','help'))):
         button=ttk.Button(sidebar,text='  '+name,image=icon(root,shape,'#536A8A',24),compound='left',
             command=lambda index=i: navigate(index),style='Nav.TButton')
         button.grid(row=i,column=0,sticky='ew',pady=(0,12)); app.nav_buttons.append(button)
-    ttk.Label(sidebar,text='◉  数据本地处理',style='Hint.TLabel').grid(row=4,column=0,sticky='w',padx=8,pady=12)
-    app.update_frame=ttk.Frame(sidebar);app.update_frame.grid(row=5,column=0,sticky='ew',padx=6)
+    ttk.Label(sidebar,text='◉  数据本地处理',style='Hint.TLabel').grid(row=5,column=0,sticky='w',padx=8,pady=12)
+    app.update_frame=ttk.Frame(sidebar);app.update_frame.grid(row=6,column=0,sticky='ew',padx=6)
     def sync_nav(_=None):
         current=app.notebook.index('current')
         for i,button in enumerate(app.nav_buttons):

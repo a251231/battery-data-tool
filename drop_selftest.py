@@ -19,7 +19,7 @@ def check_drop_inputs(app):
     from file_drop import receive_drop
     from text_batch import run_text_batch
     assert app.root.tk.call('package', 'present', 'tkdnd')
-    app.clear(); app.text_panel.clear_files()
+    app.clear(); app.text_panel.clear_files(); app.plot_panel.clear()
     with tempfile.TemporaryDirectory() as folder:
         base = Path(folder); nested = base/'中文 空格 {数据}'; nested.mkdir()
         a, b = nested/'电池 #1.cex', base/'电池2.NDAX'
@@ -30,6 +30,7 @@ def check_drop_inputs(app):
         assert app.files == [a.resolve()] and app.text_panel.files == [x.resolve()]
         assert app.notebook.index('current') == 0
         assert native_drop(app, [x, y], app.text_panel.tree) == 'copy'
+        assert app.notebook.index('current') == 2
         assert app.text_panel.files == [x.resolve(), y.resolve()]
         app.text_panel.scan_folder()  # Focus changes must not import siblings.
         assert ignored.resolve() not in app.text_panel.files
@@ -49,8 +50,8 @@ def check_drop_inputs(app):
         assert native_drop(app, [base, a, x]) == 'copy'
         assert set(app.files) == {a.resolve(), b.resolve()}
         assert set(app.text_panel.files) == {x.resolve(), y.resolve(), ignored.resolve()}
-        assert not app.busy and not app.text_panel.busy and app.last_manifest is None
-        app.clear(); app.text_panel.clear_files(); app.notebook.select(0)
+        assert not app.busy and not app.text_panel.busy and not app.plot_panel.busy and app.last_manifest is None
+        app.clear(); app.text_panel.clear_files(); app.plot_panel.clear(); app.notebook.select(0)
     return {'tkdnd_version': app.root.tk.call('package', 'present', 'tkdnd'),
             'windows_tcl_bridge': True, 'multi_file_folder_chinese_spaces_braces': True,
             'deduplication_and_busy_rejection': True, 'explicit_text_files_only': True,

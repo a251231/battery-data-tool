@@ -38,17 +38,19 @@ def run_selftest(app, args):
     args.out.mkdir(parents=True, exist_ok=True)
     from drop_selftest import check_drop_inputs, native_drop
     app.root.update_idletasks()
-    assert not app.files and not app.text_panel.files
+    assert not app.files and not app.text_panel.files and not app.plot_panel.series
     drop_checks = check_drop_inputs(app)
-    assert len(app.notebook.tabs()) == 3
+    assert len(app.notebook.tabs()) == 4
     for index, button in enumerate(app.nav_buttons):
         button.invoke(); root.update_idletasks()
         assert app.notebook.index('current') == index
     assert app.help_guide.mode == 'text'
-    app.nav_buttons[0].invoke(); app.nav_buttons[2].invoke()
+    app.nav_buttons[0].invoke(); app.nav_buttons[3].invoke()
     assert app.help_guide.mode == 'battery'
-    app.nav_buttons[1].invoke(); app.text_panel.help_button.invoke()
-    assert app.notebook.index('current') == 2
+    app.nav_buttons[1].invoke(); app.nav_buttons[3].invoke()
+    assert app.help_guide.mode == 'battery'
+    app.nav_buttons[2].invoke(); app.text_panel.help_button.invoke()
+    assert app.notebook.index('current') == 3
     assert (app.help_guide.mode, app.help_guide.index) == ('text', 0)
     app.text_panel.examples_button.invoke()
     assert (app.help_guide.mode, app.help_guide.index) == ('text', 1)
@@ -133,7 +135,7 @@ def run_selftest(app, args):
     text_manifest = None
     feedback_checks = {}
     if args.text_folder:
-        panel = app.text_panel; app.notebook.select(1); root.update_idletasks()
+        panel = app.text_panel; app.notebook.select(2); root.update_idletasks()
         assert panel.cv_split.get() and not panel.eis_simple.get()
         panel.input.set(str(args.text_folder)); panel.output.set(str(args.out / '文本界面测试'))
         panel.scan_folder()

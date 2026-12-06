@@ -389,14 +389,21 @@ class ExtractorApp:
         feedback=getattr(self.root,'_feedback_dialog',None)
         if feedback and feedback.window.winfo_exists() and feedback.busy:
             feedback.window.lift();feedback.status.set('请等待反馈发送结果后关闭程序。');return
-        if self.busy or self.text_panel.busy:
+        plot_panel = getattr(self, 'plot_panel', None)
+        if self.busy or self.text_panel.busy or (plot_panel and plot_panel.busy):
             self.detail.set("请先停止后续文件，等待当前文件完成后再关闭。")
             self.text_panel.detail.set("请先停止后续文件，等待当前文件完成后再关闭。")
+            if plot_panel is not None:
+                plot_panel.detail.set("正在读取或绘制曲线，请等待完成后再关闭程序。")
             return
         if getattr(self, 'updater', None) and self.updater.working:
             self.detail.set('正在检查或下载更新，请稍后再关闭程序。')
             self.text_panel.detail.set('正在检查或下载更新，请稍后再关闭程序。')
+            if plot_panel is not None:
+                plot_panel.detail.set('正在检查或下载更新，请稍后再关闭程序。')
             return
+        if plot_panel is not None:
+            plot_panel.cleanup()
         self.remember_paths(battery_output=self.output.get())
         self.text_panel.remember_paths()
         self.root.destroy()

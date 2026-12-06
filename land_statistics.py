@@ -30,7 +30,7 @@ def select_statistics(blob, cycle_mode):
 
 
 def assign_cycles(groups, layout, first_mode):
-    """Keep source order; native counters verify boundaries in float16 files."""
+    """Keep source order; native counters verify boundaries in float16/float32_v5 files."""
     if not groups:
         raise ExtractionError('CEX 中没有充放电数据。')
     for before, after in zip(groups, groups[1:]):
@@ -41,10 +41,13 @@ def assign_cycles(groups, layout, first_mode):
         if before[0]['mode'] == after[0]['mode']:
             raise ExtractionError('CEX 出现不同循环标记下的连续同方向工步，需核对是否缺少中间记录。')
     cycles, native_keys = [], []
-    if layout == 'float16':
+    native_checked = layout in ('float16', 'float32_v5')
+    if native_checked:
         first = groups[0][0]
-        expected_start = 1 if first['mode'] == CHARGE else 0
-        if first['cycle_marker']['native_cycle'] != expected_start:
+        # Initial charge starts at 1 in standalone active files, or at 0 when a
+        # leading rest step shares the first 0x44 cycle marker with first charge.
+        allowed_starts = (0, 1) if first['mode'] == CHARGE else (0,)
+        if first['cycle_marker']['native_cycle'] not in allowed_starts:
             raise ExtractionError('CEX 原生循环计数未从起点开始，可能缺少前段工步。')
         previous = None
         for group in groups:
@@ -85,6 +88,6 @@ def assign_cycles(groups, layout, first_mode):
     if assigned != expected or len(set(assigned)) != len(assigned):
         raise ExtractionError('CEX 工步分配检查失败：存在遗漏、重复或顺序变化。')
     return cycles, {'all_active_segments_assigned_once': True, 'source_order_preserved': True,
-                    'native_cycle_boundaries_checked': layout == 'float16',
+                    'native_cycle_boundaries_checked': native_checked,
                     'assigned_segments': len(assigned), 'active_groups': len(groups),
                     'single_direction_cycles': [i+1 for i, c in enumerate(cycles) if len(c) == 1]}
