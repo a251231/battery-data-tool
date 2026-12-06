@@ -16,10 +16,10 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, HTTPSHandler, HTTPRedirectHandler, build_opener
 
-REPOSITORY = 'culture-medium/battery-data-tool'
+REPOSITORY = 'a251231/battery-data-tool'
 RELEASES_URL = f'https://github.com/{REPOSITORY}/releases'
 API_URL = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
 MANIFEST_URL = f'https://github.com/{REPOSITORY}/releases/latest/download/update.json'
@@ -46,6 +46,14 @@ def version_tuple(value):
 def allowed_url(url):
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port not in (None,443): return False
+    raw_path = parsed.path
+    if '%2e' in raw_path.lower() or '\\' in raw_path: return False
+    decoded = raw_path
+    while True:
+        step = unquote(decoded)
+        if step == decoded: break
+        decoded = step
+    if '\\' in decoded or '..' in raw_path.split('/') or '..' in decoded.split('/'): return False
     if parsed.hostname == 'api.github.com': return parsed.path.startswith(f'/repos/{REPOSITORY}/releases/')
     if parsed.hostname == 'github.com': return parsed.path.startswith(f'/{REPOSITORY}/releases/download/') or url==MANIFEST_URL
     return parsed.hostname in ('release-assets.githubusercontent.com','objects.githubusercontent.com')
@@ -167,6 +175,16 @@ def wait_for_parent(pid):
     finally:kernel.CloseHandle(handle)
 
 
+def replace_file(source, target, *, attempts=30, delay=1):
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1: raise
+            time.sleep(delay)
+
+
 def install_update(plan_path, staged, current_version, *, wait=wait_for_parent, launch=None):
     """Runs in the downloaded executable after the original application exits."""
     staged=Path(staged).resolve();plan_path=Path(plan_path).resolve()
@@ -184,20 +202,23 @@ def install_update(plan_path, staged, current_version, *, wait=wait_for_parent, 
     shutil.copy2(target,backup)
     temporary=None
     try:
-        with tempfile.NamedTemporaryFile(dir=target.parent,prefix='.update_',suffix='.exe',delete=False) as handle:
-            temporary=Path(handle.name)
-        shutil.copyfile(staged,temporary)
-        if sha256(temporary)!=plan['sha256']:raise UpdateError('写入后校验失败。')
-        for attempt in range(30):
-            try:os.replace(temporary,target);break
-            except PermissionError:
-                if attempt==29:raise
-                time.sleep(1)
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent,prefix='.update_',suffix='.exe',delete=False) as handle:
+                temporary=Path(handle.name)
+            shutil.copyfile(staged,temporary)
+            if sha256(temporary)!=plan['sha256']:raise UpdateError(f'写入后校验失败。旧版备份：{backup}')
+            replace_file(temporary,target)
+        except OSError as exc:
+            raise UpdateError(f'替换程序文件失败，原程序未更新（{exc}）。旧版备份：{backup}') from exc
         try:
             (launch or (lambda path:subprocess.Popen([str(path)],cwd=str(path.parent))))(target)
-        except OSError:
-            shutil.copyfile(backup,temporary);os.replace(temporary,target)
-            raise UpdateError('新版无法启动，已恢复旧版程序。')
+        except OSError as exc:
+            try:
+                shutil.copyfile(backup,temporary)
+                replace_file(temporary,target)
+            except OSError as rollback_exc:
+                raise UpdateError(f'新版无法启动，自动恢复旧版也失败，请手动从备份恢复：{backup}') from rollback_exc
+            raise UpdateError(f'新版无法启动，已恢复旧版程序。旧版备份：{backup}') from exc
         return backup
     finally:
         if temporary:temporary.unlink(missing_ok=True)
@@ -210,6 +231,10 @@ def helper_main(plan_path, version):
         return 0
     except Exception as exc:
         import ctypes
+        from ctypes import wintypes
         message=f'自动更新未完成：{exc}\n可从 GitHub Releases 下载最新版。\n{RELEASES_URL}'
-        ctypes.windll.user32.MessageBoxW(None,message,'电池数据处理工具',0x10)
+        user32=ctypes.WinDLL('user32',use_last_error=True)
+        user32.MessageBoxW.argtypes=[wintypes.HWND,wintypes.LPCWSTR,wintypes.LPCWSTR,wintypes.UINT]
+        user32.MessageBoxW.restype=ctypes.c_int
+        user32.MessageBoxW(None,message,'电池数据处理工具',0x10)
         return 1

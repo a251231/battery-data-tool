@@ -1,7 +1,7 @@
 """Built-in illustrated walkthroughs; vector pictures stay sharp without assets."""
 import tkinter as tk
 from tkinter import ttk
-from ui_common import card, inner, BLUE
+from ui_common import inner, BLUE
 
 BATTERY = (
  ('添加并勾选电池文件','选择文件夹或拖入 NDAX、CEX。新文件默认勾选；取消不需要的文件，只提取勾选项。表头可全选或取消全选。'),
@@ -243,7 +243,6 @@ class HelpGuide(ttk.Frame):
             self.rect(202,y-8,17,17,'#EDF3FB',BLUE)
             if row != 1: self.tick(203,y-7)
             self.text(232,y,f'样品_{row+1:02d}.'+('cex' if self.mode=='battery' else 'txt'),18)
-            failed=self.index==5 and row==1
             self.rect(521,y-14,143,29,'#E4F6ED' if scene>=3 else '#F0F3F8')
             self.text(592,y,'未勾选' if row==1 else '已完成' if scene>=3 else '等待处理',16,'#247559' if scene>=3 and row!=1 else '#627798','center')
         self.rect(190,368,490,52,'#EFF5FD'); self.text(205,394,'已勾选 2 个 · 只处理勾选项',16)

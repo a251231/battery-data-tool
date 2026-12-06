@@ -16,8 +16,8 @@ class FeedbackDialog:
     def __init__(self,parent,manifest):
         self.live_manifest=manifest
         self.manifest=copy.deepcopy(manifest)
-        self.events=queue.Queue();self.cancel=threading.Event()
-        self.busy=False;self.package=None;self.receipt=None
+        self.events=queue.Queue();self.cancel=threading.Event();self._phase_lock=threading.Lock()
+        self.busy=False;self.uploading=False;self.package=None;self.receipt=None
         self.window=tk.Toplevel(parent);self.window.title('反馈失败文件')
         self.window.transient(parent);self.window.geometry('740x600');self.window.minsize(650,540)
         self.window.protocol('WM_DELETE_WINDOW',self.close)
@@ -25,16 +25,22 @@ class FeedbackDialog:
         ttk.Label(body,text='帮助完善文件兼容',font=('Microsoft YaHei UI',16,'bold')).pack(anchor='w')
         ttk.Label(body,text=f'将勾选的异常原文件（含跳过尾圈）、错误原因和程序版本，经 FormSubmit 转发至\n{RECIPIENT}，用于排查问题。点击“同意并发送”后才会上传。',
                   wraplength=680,justify='left').pack(anchor='w',pady=(10,14))
-        area,self.tree=file_table(body,('file','size','status'),('本次发送的异常文件','文件大小','反馈状态'),(350,100,110),multiple=True)
+        area,self.tree=file_table(body,('file','size','status'),('本次发送的异常文件','文件大小','反馈状态'),(330,120,110),multiple=True)
         area.pack(fill='both',expand=True)
         self.entries=failed_entries(self.manifest)
         # The old AJAX endpoint delivered text without ZIP attachments.
         self.sent_indices={i for r in manifest.get('feedback_receipts',[])
                            if r.get('transport')==TRANSPORT for i in r.get('indices',[])}
+        copies={e['source']:Path(e['copy']) for e in self.manifest.get('failed_file_copies',{}).get('copied',[])
+                if e.get('source') and e.get('copy')}
         for entry in self.entries:
             source=Path(entry['source'])
-            try:size=f'{source.stat().st_size/1024/1024:.2f} MB'
-            except OSError:size='原文件不在'
+            actual=source if source.is_file() else copies.get(str(source),source)
+            try:
+                mb=f'{actual.stat().st_size/1024/1024:.2f} MB'
+                size=f'{mb}（副本）' if actual!=source else mb
+            except OSError:
+                size='原文件不在'
             self.tree.insert('','end',iid=str(entry['index']),values=(source.name,size,'已提交' if entry['index'] in self.sent_indices else '未发送'))
         self.tree.selection_set([str(e['index']) for e in self.entries if e['index'] not in self.sent_indices])
         self.reply=tk.StringVar();self.note=tk.StringVar()
@@ -48,17 +54,32 @@ class FeedbackDialog:
         ttk.Label(body,textvariable=self.status,wraplength=680,justify='left').pack(fill='x',pady=12)
         actions=ttk.Frame(body);actions.pack(fill='x')
         self.send_button=ttk.Button(actions,text='同意并发送',style='Primary.TButton',command=self.send);self.send_button.pack(side='right')
+        self.cancel_button=ttk.Button(actions,text='取消打包',command=self.cancel_packaging)
         self.folder_button=ttk.Button(actions,text='打开反馈包文件夹',state='disabled',command=self.open_folder);self.folder_button.pack(side='left')
         self.copy_button=ttk.Button(actions,text='复制收件邮箱',command=self.copy_recipient);self.copy_button.pack(side='left',padx=8)
         self.poll_id=self.window.after(100,self.poll)
+
+    def cancel_packaging(self):
+        if not self.busy:return
+        with self._phase_lock:
+            if self.uploading:
+                self.cancel_button.configure(state='disabled')
+                self.status.set('已进入发送阶段，请等待发送结果。')
+                return
+            self.cancel.set()
+        self.cancel_button.configure(state='disabled')
+        self.status.set('正在取消打包…')
 
     def send(self):
         if self.busy or self.receipt:return
         indices=tuple(int(i) for i in self.tree.selection())
         if not indices:self.status.set('请勾选需要反馈的失败文件。');return
         self.sending_indices=indices
-        self.busy=True;self.cancel.clear();self.tree.selection_locked=True
+        with self._phase_lock:
+            self.busy=True;self.uploading=False;self.cancel.clear()
+        self.tree.selection_locked=True
         self.send_button.configure(state='disabled');self.reply_entry.configure(state='disabled');self.note_entry.configure(state='disabled')
+        self.cancel_button.configure(state='normal');self.cancel_button.pack(side='right',padx=(0,8))
         self.status.set('正在打包…')
         reply,note=self.reply.get(),self.note.get()
         def work():
@@ -66,9 +87,11 @@ class FeedbackDialog:
                 package=create_package(self.manifest,indices,reply_to=reply,note=note,cancel=self.cancel,
                     progress=lambda done,total:self.events.put(('progress',f'正在打包 {done}/{total}…')))
                 self.events.put(('packaged',package))
-                if self.cancel.is_set():raise FeedbackError('已取消发送，反馈包保留。')
                 if package['size']>MAX_ATTACHMENT_BYTES:raise FeedbackError('反馈包超过自动发送上限。请打开反馈包文件夹，手动发送压缩包或网盘链接。')
-                self.events.put(('progress','正在发送，请稍候…'))
+                with self._phase_lock:
+                    if self.cancel.is_set():raise FeedbackError('已取消发送，反馈包保留。')
+                    self.uploading=True
+                self.events.put(('uploading','正在发送，请稍候…'))
                 receipt=send_feedback(package,consent=True)
                 try:json_write(Path(package['path']).with_suffix('.receipt.json'),receipt)
                 except OSError:pass # A local write failure must not trigger a duplicate send.
@@ -82,9 +105,13 @@ class FeedbackDialog:
             while True:
                 kind,value=self.events.get_nowait()
                 if kind=='progress':self.status.set(value)
+                elif kind=='uploading':self.cancel_button.pack_forget();self.status.set(value)
                 elif kind=='packaged':self.package=value;self.folder_button.configure(state='normal')
                 elif kind in ('sent','error'):
-                    self.busy=False;self.tree.selection_locked=False
+                    with self._phase_lock:
+                        self.busy=False;self.uploading=False
+                    self.tree.selection_locked=False
+                    self.cancel_button.pack_forget()
                     self.reply_entry.configure(state='normal');self.note_entry.configure(state='normal')
                     if kind=='sent':
                         self.receipt=value;self.send_button.configure(text='已提交',state='disabled')
@@ -95,7 +122,8 @@ class FeedbackDialog:
                         except OSError:pass
                         self.status.set('反馈服务已接收，等待作者排查。编号：'+value['feedback_id'][:12])
                     else:
-                        self.send_button.configure(text='同意并重试',state='normal');self.status.set(value)
+                        label='同意并发送' if self.cancel.is_set() and not self.package else '同意并重试'
+                        self.send_button.configure(text=label,state='normal');self.status.set(value)
         except queue.Empty:pass
         if self.window.winfo_exists():self.poll_id=self.window.after(100,self.poll)
 
@@ -110,7 +138,8 @@ class FeedbackDialog:
 
     def close(self):
         if self.busy:
-            self.status.set('正在处理，请等待发送结果后关闭。');return
+            self.status.set('正在打包，可先点击“取消打包”，或等待完成后关闭。' if not self.uploading else '正在处理，请等待发送结果后关闭。')
+            return
         if self.poll_id is not None:
             self.window.after_cancel(self.poll_id);self.poll_id=None
         self.window.destroy()

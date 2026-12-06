@@ -143,7 +143,7 @@ def run_batch(files: list[Path], output: Path, *, cycle_mode: str = "auto",
             break
         emit({"type": "file_started", "index": index, "path": str(path)})
         try:
-            mode = land_modes.get(str(path.resolve()).casefold(), cycle_mode) if path.suffix.lower() == '.cex' else cycle_mode
+            mode = land_modes.get(str(path.resolve()).casefold(), 'auto') if path.suffix.lower() == '.cex' else cycle_mode
             result = extract(path, cycle_mode=mode, allow_tail_skip=allow_tail_skip)
             item = {"index": index, "source": str(path), "status": "success", **save_result(result, run_directory, columns)}
             manifest["success"] += 1

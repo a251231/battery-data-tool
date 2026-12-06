@@ -1,11 +1,13 @@
 """Portable synthetic regressions: signed energy must not determine order."""
+import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
 
-from land_extract import extract, read_cex
+from land_extract import extract, percentage, read_cex
 from land_statistics import CHARGE, DISCHARGE
+from land_tail import last_cycle_boundary
 from neware_extract import ExtractionError
 
 
@@ -115,6 +117,39 @@ class SignedEnergyTests(unittest.TestCase):
             prefix = header(layout) + marker(layout, CHARGE) + step(CHARGE)
             with self.assertRaises(ExtractionError): self.read_result(prefix + point(layout, 0, 0, -1))
             with self.assertRaises(ExtractionError): read_cex((prefix + point(layout, 0, 0, 0))[:-1])
+
+    def test_percentage_extreme_ratios_avoid_overflow(self):
+        self.assertIsNone(percentage(1.0, 0))
+        for pair in ((float('nan'), 1.0), (1.0, float('nan')), (float('inf'), 1.0),
+                     (-float('inf'), 1.0), (1.0, float('inf'))):
+            self.assertIsNone(percentage(*pair))
+        # Extreme positive ratios overflow float32/float64 and cap to LAND's 0.0 display limit.
+        for pair in ((1.0, 1e-40), (1e38, 1e-20), (1e308, 1e-10)):
+            self.assertEqual(percentage(*pair), 0.0)
+        # Extreme negative ratios avoid OverflowError and stay JSON-safe.
+        for pair in ((-1.0, 1e-40), (-1e38, 1e-20), (-1e308, 1e-10)):
+            self.assertIsNone(percentage(*pair))
+        # Regular values preserve float32 rounding, > 999 cutoff, and signed negative values.
+        self.assertEqual(percentage(1, 3), struct.unpack('<f', struct.pack('<f', 100 / 3))[0])
+        self.assertEqual(percentage(999.00001, 100), 999.0)
+        self.assertEqual(percentage(999.01, 100), 0.0)
+        self.assertEqual(percentage(-50, 100), -50.0)
+        self.assertEqual(percentage(-1500, 100), -1500.0)
+        # End-to-end float16 CEX with tiny cycle-1 energy and large cycle-2 energy never crashes.
+        for first_energy, expected in ((1e-29, 0.0), (-1e-29, None)):
+            with self.subTest(first_energy=first_energy):
+                blob = header('float16', CHARGE)
+                blob += marker('float16', CHARGE, 1) + step(CHARGE, 100) + point('float16', 0, 0, 0, CHARGE) + point('float16', 1, 1000, 10, CHARGE)
+                blob += marker('float16', DISCHARGE, 1) + step(DISCHARGE, 101) + point('float16', 0, 0, 0, DISCHARGE) + point('float16', 1, 1000, first_energy, DISCHARGE)
+                blob += marker('float16', CHARGE, 2) + step(CHARGE, 102) + point('float16', 0, 0, 0, CHARGE) + point('float16', 1, 1000, 10, CHARGE)
+                blob += marker('float16', DISCHARGE, 2) + step(DISCHARGE, 103) + point('float16', 0, 0, 0, DISCHARGE) + point('float16', 1, 1000, 1e11, DISCHARGE)
+                result = self.read_result(blob)
+                self.assertEqual(result['cycles'][1]['energy_retention_percent'], expected)
+                json.dumps(result, allow_nan=False)
+
+    def test_last_cycle_boundary_short_input_returns_none(self):
+        for blob in (b'', b'\x00' * 31, b'\x00' * 32, header('counter16'), b'\x00' * 79):
+            self.assertIsNone(last_cycle_boundary(blob, 'auto', 0))
 
 
 if __name__ == '__main__': unittest.main()

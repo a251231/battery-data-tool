@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from neware_app import ExtractorApp
 from test_app_preferences import cancel_callbacks
+from ui_common import SettingsPanel, configure_style
 
 
 class FrontendTests(unittest.TestCase):
@@ -138,6 +139,61 @@ class FrontendTests(unittest.TestCase):
             self.assertEqual(guide.index,count-1)
             self.assertEqual(str(guide.next_button['state']),'disabled')
             guide.previous_button.invoke(); self.assertEqual(guide.index,count-2)
+
+    def test_warning_badge_and_horizontal_scroll_bounds(self):
+        tree = self.app.tree
+        tree.insert('', 'end', iid='0', values=('尾圈.cex', 'CEX', '部分提取 · 跳过尾圈', 2, '1.2'), tags=('warning',))
+        tree.insert('', 'end', iid='1', values=('正常.cex', 'CEX', '完成', 3, '1.2'), tags=('success',))
+        self.root.update_idletasks()
+        tree._draw()
+        polygons = [tree.itemcget(item, 'fill') for item in tree.find_all() if tree.type(item) == 'polygon']
+        texts = [(tree.itemcget(item, 'text'), tree.itemcget(item, 'fill')) for item in tree.find_all() if tree.type(item) == 'text']
+        self.assertIn('#FFF3DF', polygons)
+        self.assertIn(('!', '#A96B13'), texts)
+        self.assertTrue(any(fill == '#A96B13' and text != '!' for text, fill in texts))
+        self.assertIn('#E2F6ED', polygons)
+        self.assertIn(('已完成', '#14805B'), texts)
+        tree.xview('moveto', '-0.5')
+        tree._layout()
+        self.assertEqual(tree._left, 0)
+
+    def test_repeat_tick_indicator_and_destroyed_settings_panel_wheel_are_safe(self):
+        configure_style(self.root)
+        panel = SettingsPanel(self.root, '临时设置')
+        panel.destroy()
+        self.root.event_generate('<MouseWheel>', delta=120)
+        self.root.update_idletasks()
+        self.assertEqual(self.errors, [])
+
+    def test_tail_option_readonly_preferences_records_detail_without_callback_error(self):
+        with patch.object(self.app.preferences, 'remember', side_effect=PermissionError('read-only')):
+            self.app.tail_skip_box.invoke()
+        self.root.update_idletasks()
+        self.assertEqual(self.errors, [])
+        self.assertIn('read-only', self.app.detail.get())
+
+    def test_close_blocked_while_updater_is_working(self):
+        self.app.updater.working = True
+        try:
+            self.app.close()
+            self.assertTrue(self.root.winfo_exists())
+            self.assertIn('正在检查或下载更新', self.app.detail.get())
+            self.assertIn('正在检查或下载更新', self.app.text_panel.detail.get())
+        finally:
+            self.app.updater.working = False
+
+    def test_invalid_output_path_shows_error_without_starting(self):
+        sample = self.base / 'sample.cex'
+        sample.write_bytes(b'dummy')
+        self.app.add_paths([sample])
+        self.app.output.set(str(self.base / 'bad_out'))
+        with patch.object(Path, 'resolve', side_effect=OSError('invalid output')), \
+             patch('neware_app.messagebox.showerror') as error:
+            self.app.start()
+        self.assertFalse(self.app.busy)
+        error.assert_called_once()
+        self.assertEqual(error.call_args.args[0], '保存位置无效')
+        self.assertIn('invalid output', error.call_args.args[1])
 
 
 if __name__=='__main__': unittest.main()

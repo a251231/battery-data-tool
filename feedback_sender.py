@@ -9,6 +9,7 @@ from urllib.request import Request, HTTPSHandler, HTTPRedirectHandler, build_ope
 from feedback_package import RECIPIENT, MAX_ATTACHMENT_BYTES, FeedbackError, contact_email
 
 ENDPOINT=f'https://formsubmit.co/{RECIPIENT}'
+REFERER='https://github.com/a251231/battery-data-tool'
 TRANSPORT='multipart-form-upload'
 
 
@@ -22,7 +23,18 @@ class NoUploadRedirect(HTTPRedirectHandler):
 
 
 def multipart(fields,filename,content):
-    boundary='BatteryFeedback'+uuid.uuid4().hex
+    if not isinstance(filename,str) or not filename or any(ch in filename for ch in '"\r\n') or not filename.isascii():
+        raise FeedbackError('反馈附件文件名无效。')
+    encoded_values=[]
+    for key,value in fields.items():
+        if not isinstance(key,str) or not key or any(ch in key for ch in '"\r\n'):
+            raise FeedbackError('反馈表单字段名无效。')
+        encoded_values.append(str(value).encode('utf-8'))
+    while True:
+        boundary='BatteryFeedback'+uuid.uuid4().hex
+        marker=boundary.encode('ascii')
+        if marker not in content and all(marker not in item for item in encoded_values):
+            break
     parts=[]
     for key,value in fields.items():
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode('utf-8'))
@@ -80,7 +92,7 @@ def send_feedback(package, *, consent=False):
     if reply:fields['email']=reply;fields['_replyto']=reply
     body,content_type=multipart(fields,'feedback_'+package['id']+'.zip',content)
     request=Request(ENDPOINT,data=body,method='POST',headers={'Content-Type':content_type,'Accept':'text/html',
-        'User-Agent':'BatteryDataTool-Feedback','Referer':'https://github.com/culture-medium/battery-data-tool'})
+        'User-Agent':'BatteryDataTool-Feedback','Referer':REFERER})
     try:
         with build_opener(HTTPSHandler(),NoUploadRedirect()).open(request,timeout=90) as response:
             raw=response.read(65537)

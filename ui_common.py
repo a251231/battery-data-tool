@@ -35,27 +35,28 @@ def icon(root, name, color=BLUE, size=24):
 
 
 def install_tick_indicator(root, style):
-    size = max(20, round(float(root.tk.call('tk', 'scaling')) * 13))
-    images=[]
-    for selected,disabled in ((False,False),(True,False),(False,True),(True,True)):
-        image=tk.PhotoImage(master=root,width=size+10,height=size)
-        fill='#B6CBEA' if selected and disabled else BLUE if selected else '#E5EBF4'
-        for y in range(size):
-            for x in range(size):
-                if (x<3 or x>=size-3) and (y<3 or y>=size-3):
-                    cx=3 if x<3 else size-4; cy=3 if y<3 else size-4
-                    if (x-cx)**2+(y-cy)**2>10: continue
-                color=fill
-                if selected:
-                    px,py=x/size,y/size
-                    points=((.22,.49),(.42,.69),(.78,.29))
-                    for (ax,ay),(bx,by) in zip(points,points[1:]):
-                        t=max(0,min(1,((px-ax)*(bx-ax)+(py-ay)*(by-ay))/((bx-ax)**2+(by-ay)**2)))
-                        if (px-ax-t*(bx-ax))**2+(py-ay-t*(by-ay))**2 < .06**2: color=WHITE
-                image.put(color,(x,y))
-        images.append(image)
-    root._tick_images=images
-    style.element_create('Tick.indicator','image',images[0],('disabled','selected',images[3]),('disabled',images[2]),('selected',images[1]))
+    if 'Tick.indicator' not in style.element_names():
+        size = max(20, round(float(root.tk.call('tk', 'scaling')) * 13))
+        images=[]
+        for selected,disabled in ((False,False),(True,False),(False,True),(True,True)):
+            image=tk.PhotoImage(master=root,width=size+10,height=size)
+            fill='#B6CBEA' if selected and disabled else BLUE if selected else '#E5EBF4'
+            for y in range(size):
+                for x in range(size):
+                    if (x<3 or x>=size-3) and (y<3 or y>=size-3):
+                        cx=3 if x<3 else size-4; cy=3 if y<3 else size-4
+                        if (x-cx)**2+(y-cy)**2>10: continue
+                    color=fill
+                    if selected:
+                        px,py=x/size,y/size
+                        points=((.22,.49),(.42,.69),(.78,.29))
+                        for (ax,ay),(bx,by) in zip(points,points[1:]):
+                            t=max(0,min(1,((px-ax)*(bx-ax)+(py-ay)*(by-ay))/((bx-ax)**2+(by-ay)**2)))
+                            if (px-ax-t*(bx-ax))**2+(py-ay-t*(by-ay))**2 < .06**2: color=WHITE
+                    image.put(color,(x,y))
+            images.append(image)
+        root._tick_images=images
+        style.element_create('Tick.indicator','image',images[0],('disabled','selected',images[3]),('disabled',images[2]),('selected',images[1]))
     style.layout('TCheckbutton',[('Checkbutton.padding',{'sticky':'nswe','children':[
         ('Tick.indicator',{'side':'left','sticky':''}),('Checkbutton.label',{'side':'left','sticky':'w'})]})])
 
@@ -151,6 +152,7 @@ class SettingsPanel(ttk.Frame):
         self.content.bind('<Configure>',lambda _: self.canvas.configure(scrollregion=self.canvas.bbox('all')))
         self.canvas.bind('<Configure>',lambda e: self.canvas.itemconfigure(self._window,width=e.width))
         def wheel(event):
+            if not self.winfo_exists(): return
             widget=event.widget
             while widget is not None:
                 if widget==self:

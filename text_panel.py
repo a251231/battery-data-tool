@@ -8,9 +8,8 @@ from batch_statistics import file_statistics, rate_text, summary_text
 from failed_files import offer_failed_files, open_failure_folder
 from tkinter import ttk, filedialog, messagebox
 
-from text_batch import MERGE_MODES, collect_text_files, run_text_batch, text_source_root, text_identity
+from text_batch import collect_text_files, run_text_batch, text_source_root, text_identity
 from text_extract import validate_ranges
-from ui_common import card, inner, file_table, wrap_label
 
 
 class TextPanel(ttk.Frame):
@@ -190,7 +189,7 @@ class TextPanel(ttk.Frame):
         self.progress.configure(maximum=len(files), value=0)
         self.status.set('正在转换…')
         def work():
-            try: run_text_batch(files, output, options, files=files, cancel=self.cancel, on_event=self.events.put)
+            try: run_text_batch(folder, output, options, files=files, cancel=self.cancel, on_event=self.events.put)
             except Exception as exc: self.events.put({'type': 'fatal', 'error': str(exc)})
         threading.Thread(target=work, daemon=True).start()
 
@@ -201,7 +200,10 @@ class TextPanel(ttk.Frame):
         try:
             while True:
                 event = self.events.get_nowait(); kind = event['type']
-                if kind == 'reading': self.tree.set(str(self.run_indices[event['index']]), 'status', '正在读取…')
+                if kind == 'reading':
+                    iid = str(self.run_indices[event['index']])
+                    self.tree.set(iid, 'status', '正在读取…')
+                    self.tree.see(iid)
                 elif kind == 'file_done':
                     index = self.run_indices[event['index']]; self.entries[index] = event
                     status = {'success': '已读取，等待保存', 'error': '读取失败', 'filtered': '未勾选此类型'}[event['status']]

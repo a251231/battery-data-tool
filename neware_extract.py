@@ -47,9 +47,14 @@ def read_xml(blob: bytes) -> ET.Element:
     return ET.fromstring(blob.decode(encoding))
 
 
-def metadata_from_archive(archive: zipfile.ZipFile) -> dict:
-    trees = {name: read_xml(archive.read(name)) for name in archive.namelist()
-             if name.lower().endswith(".xml")}
+def metadata_from_archive(archive: zipfile.ZipFile, *, raw_members: dict[str, bytes] | None = None) -> dict:
+    trees = {}
+    for name in archive.namelist():
+        if name.lower().endswith(".xml") and name not in trees:
+            data = archive.read(name)
+            if raw_members is not None:
+                raw_members[name] = data
+            trees[name] = read_xml(data)
     if "TestInfo.xml" not in trees or "Step.xml" not in trees:
         raise ExtractionError("缺少 TestInfo.xml 或 Step.xml。")
     test = trees["TestInfo.xml"].find("config/TestInfo")
@@ -95,7 +100,7 @@ def resolve_name(path: Path, metadata: dict, override: str | None = None) -> dic
                 "note": "来自外部文件名；内部信息只用于核实设备、通道及时间后缀。"}
     return {"value": path.stem, "source": "full_filename_stem_unconfirmed",
             "internal_candidates": candidates,
-            "note": "未能确定样品名，保留完整文件名；可用 --name 明确指定。"}
+            "note": "未能确定样品名，保留完整文件名。"}
 
 
 def mass_from_metadata(metadata: dict, override_mg: float | None) -> tuple[float, str]:
@@ -106,10 +111,10 @@ def mass_from_metadata(metadata: dict, override_mg: float | None) -> tuple[float
         # SCQ=896 -> 0.896 mg -> 0.000896 g reproduces all 3010 capacities.
         config, head = metadata["step_config"], metadata["head_info"]
         if config.get("version") != "16" or "BTSDA 8.0" not in config.get("client_version", ""):
-            raise ExtractionError("该元数据版本的质量换算尚未验证，请提供 --mass-mg。")
+            raise ExtractionError("该元数据版本的活性物质质量换算尚未验证，无法自动读取。")
         scq = head.get("SCQ", {})
         if scq.get("Is_Select") != "1" or not scq.get("Value"):
-            raise ExtractionError("缺少可用的 SCQ 活性物质质量，请提供 --mass-mg。")
+            raise ExtractionError("文件内缺少可用的 SCQ 活性物质质量。")
         mass_mg = float(scq["Value"]) / 1000
         source = "Step.xml/config/Head_Info/SCQ/@Value divided by 1000 (mg); validated R3 profile"
     if not math.isfinite(mass_mg) or mass_mg <= 0:
@@ -176,7 +181,10 @@ def read_records(blob: bytes, metadata: dict):
             totals = tuple(n * multiplier / 3600 for n in raw_totals)
             if any(v < 0 for v in totals):
                 raise ExtractionError(f"记录 {index} 的累计容量/能量为负，需检查格式。")
-            stamp = datetime(*struct.unpack_from("<HBBBBB", raw, 75)).isoformat(sep=" ")
+            try:
+                stamp = datetime(*struct.unpack_from("<HBBBBB", raw, 75)).isoformat(sep=" ")
+            except ValueError as exc:
+                raise ExtractionError(f"记录 {index} 的时间戳无效：{exc}。") from exc
             yield Record(index, native_cycle, step, status, time_ms, totals, stamp, range_code, offset, raw_totals)
 
 
@@ -289,6 +297,14 @@ def display_row(row: dict) -> list[str]:
             for key, digits in zip(VALUE_KEYS, PRECISION)]
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def verify_reference(rows: list[dict], reference: Path) -> dict:
     parsed = list(csv.reader(io.StringIO(reference.read_text(encoding="utf-8-sig")), delimiter="\t"))
     parsed = [r[:7] for r in parsed if any(x.strip() for x in r)]
@@ -321,7 +337,7 @@ def verify_reference(rows: list[dict], reference: Path) -> dict:
     expected_ids = {r[0] for r in expected}
     extra = sorted(set(got) - expected_ids, key=int)
     return {"reference_path": str(reference.resolve()),
-            "reference_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
+            "reference_sha256": sha256_file(reference),
             "reference_cycles": len(expected), "extracted_cycles": len(rows),
             "expected_value_count": len(expected) * 6,
             "matched_value_count": sum(v["matched"] for v in by_column.values()),
@@ -333,23 +349,31 @@ def verify_reference(rows: list[dict], reference: Path) -> dict:
 
 def extract(path: Path, *, name: str | None = None, mass_mg: float | None = None,
             cycle_mode: str = "auto") -> dict:
+    path = Path(path)
     with zipfile.ZipFile(path) as archive:
-        metadata = metadata_from_archive(archive)
+        cached: dict[str, bytes] = {}
+        metadata = metadata_from_archive(archive, raw_members=cached)
         resolved = resolve_name(path, metadata, name)
         mass, mass_source = mass_from_metadata(metadata, mass_mg)
-        if "data.ndc" not in archive.namelist():
+        names = archive.namelist()
+        if "data.ndc" not in names:
             raise ExtractionError("缺少 data.ndc。")
-        blob = archive.read("data.ndc")
-        rows, audit = aggregate_records(read_records(blob, metadata), mass, cycle_mode)
+        cached["data.ndc"] = archive.read("data.ndc")
+        rows, audit = aggregate_records(read_records(cached["data.ndc"], metadata), mass, cycle_mode)
         # Search the inferred/user-provided sample name in every decompressed member.
         # A miss rules out these plaintext encodings, not arbitrary unknown encodings.
-        search = {entry: {encoding: archive.read(entry).find(resolved["value"].encode(encoding))
-                          for encoding in ("utf-8", "utf-16le", "utf-16be", "utf-32le", "utf-32be")}
-                  for entry in archive.namelist()}
+        needles = {encoding: resolved["value"].encode(encoding)
+                   for encoding in ("utf-8", "utf-16le", "utf-16be", "utf-32le", "utf-32be")}
+        search = {}
+        for entry in names:
+            if entry in search:
+                continue
+            content = cached.pop(entry) if entry in cached else archive.read(entry)
+            search[entry] = {encoding: content.find(needle) for encoding, needle in needles.items()}
     return {"schema_version": 2, "extractor_version": EXTRACTOR_VERSION,
             "display_rounding": "decimal ROUND_HALF_UP",
             "source_file": str(path.resolve()),
-            "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "source_sha256": sha256_file(path),
             "sample_name": resolved, "sample_name_plaintext_search_offsets": search,
             "mass_mg": mass, "mass_source": mass_source, "audit": audit,
             "formula": {"specific_capacity": "capacity_mAh / (mass_mg / 1000)",

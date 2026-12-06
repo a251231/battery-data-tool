@@ -23,14 +23,27 @@ def failed_entries(manifest):
             or (e.get('status')=='success' and e.get('tail_cycle_omitted'))]
 
 
+_PATH_STOP = r'''\r\n"'<>|:?*，。；：、（）！？【】《》“”‘’'''
+_PATH_SEG = rf'[^\\/\s{_PATH_STOP}]+'
+_PATH_NO_DOT = rf'[^\\/\s.{_PATH_STOP}]+'
+_PATH_DIR = rf'{_PATH_SEG}(?: {_PATH_SEG})*[\\/]'
+_PATH_TAIL = rf'(?:(?:{_PATH_NO_DOT} )+{_PATH_SEG}\.[A-Za-z0-9]{{1,8}}(?=$|[\s{_PATH_STOP}])|{_PATH_SEG})'
+_QUOTED_SINGLE = r"(?<=')(?:[A-Za-z]:[\\/]|\\\\[^\\/\s\"'<>|:?*]+\\)[^'<>\r\n|:?*]+(?=')"
+_QUOTED_DOUBLE = r'(?<=")(?:[A-Za-z]:[\\/]|\\\\[^\\/\s"\'<>|:?*]+\\)[^"<>\r\n|:?*]+(?=")'
+_UNQUOTED_UNC = rf'\\\\[^\\/\s{_PATH_STOP}]+\\(?:(?:{_PATH_DIR})+{_PATH_TAIL}?|{_PATH_TAIL})'
+_UNQUOTED_WIN = rf'(?<![A-Za-z0-9_])[A-Za-z]:[\\/](?:{_PATH_DIR})*{_PATH_TAIL}?'
+_PATH_RE = re.compile(f'{_QUOTED_SINGLE}|{_QUOTED_DOUBLE}|{_UNQUOTED_UNC}|{_UNQUOTED_WIN}')
+
+
 def clean_error(message, manifest):
     message=str(message)
     # Do not include machine-specific paths in the diagnostic report.
-    for entry in manifest.get('entries',[]):
-        value=entry.get('source','')
-        if value:
-            message=message.replace(value,Path(value).name).replace(value.replace('\\','/'),Path(value).name)
-    message=re.sub(r"[A-Za-z]:[\\/][^\r\n\"']+",'[本地路径]',message)
+    sources=sorted({entry.get('source','') for entry in (manifest or {}).get('entries',[]) if entry.get('source')},
+                   key=len,reverse=True)
+    for value in sources:
+        name=Path(value).name
+        message=message.replace(value,name).replace(value.replace('\\','/'),name)
+    message=_PATH_RE.sub('[本地路径]',message)
     return message[:4000]
 
 
@@ -77,11 +90,18 @@ def create_package(manifest, selected_indices, *, reply_to='', note='', cancel=N
                     after=os.fstat(input_file.fileno())
                 if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns) or size!=before.st_size:
                     raise FeedbackError(f'{source.name} 仍在写入，请停止测试或使用稳定副本后反馈。')
+                omitted=entry.get('omitted_tail')
+                if isinstance(omitted,dict):
+                    omitted=dict(omitted)
+                    if omitted.get('error'):omitted['error']=clean_error(omitted['error'],manifest)
+                land_modes=manifest.get('land_modes') or {}
+                statistics_mode=land_modes.get(str(source.resolve()).casefold(),
+                    land_modes.get(str(source).casefold(),'auto'))
                 report['files'].append({'name':source.name,'archive_path':name,'size':size,'sha256':digest.hexdigest(),
                     'error':clean_error(entry.get('error') or (entry.get('omitted_tail') or {}).get('error',''),manifest),
-                    'tail_cycle_omitted':bool(entry.get('tail_cycle_omitted')), 'omitted_tail':entry.get('omitted_tail'),
+                    'tail_cycle_omitted':bool(entry.get('tail_cycle_omitted')), 'omitted_tail':omitted,
                     'error_code':entry.get('error_code'),
-                    'statistics_mode':manifest.get('land_modes',{}).get(str(source).casefold(),'auto')})
+                    'statistics_mode':statistics_mode})
                 if progress:progress(number,len(entries))
             archive.writestr('反馈信息.json',json.dumps(report,ensure_ascii=False,indent=2))
             archive.writestr('说明.txt','这些文件由用户主动选择反馈，用于排查提取失败及改进兼容性。\n文件名、错误、版本、参数和 SHA-256 见「反馈信息.json」。\n')

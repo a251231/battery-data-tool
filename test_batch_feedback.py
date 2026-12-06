@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from batch_statistics import file_statistics, rate_text
+from batch_statistics import file_statistics, rate_text, summary_text
 from failed_files import copy_failed_files, offer_failed_files, failure_folder, open_failure_folder
 from neware_batch import run_batch
 from test_neware_batch import fake_result
@@ -52,6 +52,16 @@ class BatchFeedbackTests(unittest.TestCase):
                 result = run_batch([root/'a.ndax'], root/'out')
             self.assertEqual(result['statistics']['success_rate_percent'], 100.)
             self.assertIn('Excel unavailable', result['excel_error'])
+            stop.clear()
+            with patch('neware_batch.export_workbook', side_effect=OSError('Excel unavailable')):
+                result = run_batch([root/'a.ndax', root/'b.ndax'], root/'out', cancel=stop, on_event=receive)
+            self.assertTrue(result['cancelled'])
+            self.assertEqual(result['skipped'], 1)
+            self.assertIn('Excel unavailable', result['excel_error'])
+            status = summary_text(result['statistics'], stopped=result['cancelled'], skipped=result['skipped']) + ' · Excel 保存失败'
+            self.assertIn('已停止', status)
+            self.assertIn('未处理 1', status)
+            self.assertIn('Excel 保存失败', status)
 
     def test_text_batch_records_actual_parse_failures(self):
         with tempfile.TemporaryDirectory() as folder:

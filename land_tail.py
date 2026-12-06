@@ -13,6 +13,8 @@ def last_cycle_boundary(blob, cycle_mode, error_offset):
     suffix could affect earlier rows, so those combinations remain strict.
     The retained prefix is independently decoded and assigned by the caller.
     """
+    if len(blob) < 80:
+        return None
     try:
         policy = select_statistics(blob, cycle_mode)
     except ExtractionError:

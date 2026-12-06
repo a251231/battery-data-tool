@@ -11,6 +11,7 @@ from openpyxl import load_workbook
 from neware_batch import collect_files, run_batch
 from neware_excel import export_workbook, worksheet_name
 from neware_extract import HEADERS
+from test_land_energy import CHARGE, DISCHARGE, header, marker, point, step
 
 
 def fake_result(path, **_kwargs):
@@ -161,6 +162,40 @@ class BatchTests(unittest.TestCase):
                 path.write_text("fixture")
             self.assertEqual(set(collect_files([root, top])), {top, nested})
             self.assertEqual(collect_files([root], recursive=False), [top])
+
+    def test_cex_defaults_to_auto_instead_of_neware_cycle_mode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cex_path = root / "land_charge_first.cex"
+            blob = (header("counter16", CHARGE)
+                    + marker("counter16", CHARGE) + step(CHARGE, 100)
+                    + point("counter16", 0, 0, 0, CHARGE) + point("counter16", 10, 1000, 2000, CHARGE)
+                    + marker("counter16", DISCHARGE) + step(DISCHARGE, 101)
+                    + point("counter16", 0, 0, 0, DISCHARGE) + point("counter16", 10, 900, 1800, DISCHARGE))
+            cex_path.write_bytes(blob)
+            manifest = run_batch([cex_path], root / "out", cycle_mode="discharge")
+            self.assertEqual((manifest["success"], manifest["failed"]), (1, 0))
+            entry = manifest["entries"][0]
+            self.assertEqual(entry["statistics_policy"]["source"], "file_header_byte_32_verified_mapping")
+            self.assertEqual(entry["statistics_policy"]["mode"], "charge")
+            self.assertEqual(entry["cycles"], 1)
+
+            seen = []
+
+            def record_mode(path, **kwargs):
+                seen.append((path.name, kwargs["cycle_mode"]))
+                return fake_result(path)
+
+            cex_override = root / "override.cex"
+            ndax_path = root / "neware.ndax"
+            with patch("neware_batch.extract", side_effect=record_mode):
+                run_batch([cex_path, cex_override, ndax_path], root / "out2",
+                          cycle_mode="discharge", land_modes={str(cex_override): "charge"})
+            self.assertEqual(seen, [
+                ("land_charge_first.cex", "auto"),
+                ("override.cex", "charge"),
+                ("neware.ndax", "discharge"),
+            ])
 
 
 if __name__ == "__main__":

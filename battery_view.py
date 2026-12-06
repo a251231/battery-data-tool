@@ -2,10 +2,9 @@
 import tkinter as tk
 from tkinter import ttk
 
-from app_help import QUICK_HELP
 from neware_columns import DEFAULT_COLUMNS
 from text_panel import TextPanel
-from ui_common import (BG, BLUE, WHITE, configure_style, card, inner, file_table,
+from ui_common import (BLUE, WHITE, configure_style, card, inner, file_table,
                        wrap_label, icon, SettingsPanel, separator, summary_bar, responsive_drop)
 
 
@@ -137,7 +136,7 @@ def build_view(app, root, directory, version, modes):
     app.recursive_box.grid(row=1,column=0,columnspan=2,sticky='w',pady=8)
     app.skip_bad_last_cycle=tk.BooleanVar(value=app.preferences.get_flag('skip_bad_last_cycle',True))
     def tail_option_changed():
-        app.preferences.remember(skip_bad_last_cycle=app.skip_bad_last_cycle.get())
+        app.remember_paths(skip_bad_last_cycle=app.skip_bad_last_cycle.get())
         app.fields_changed()
     app.tail_skip_box=ttk.Checkbutton(advanced,text='尾圈异常时保留前面完整循环（蓝电）',variable=app.skip_bad_last_cycle,command=tail_option_changed)
     app.tail_skip_box.grid(row=2,column=0,columnspan=2,sticky='w',pady=8)

@@ -28,9 +28,19 @@ class CexRecordError(ExtractionError):
         self.offset, self.kind = offset, kind
 
 
+FLOAT32_MAX = struct.unpack('<f', b'\xff\xff\x7f\x7f')[0]
+
+
 def percentage(numerator, denominator):
-    if not denominator: return None
+    if not denominator or not math.isfinite(numerator) or not math.isfinite(denominator):
+        return None
     value = numerator / denominator * 100
+    if not math.isfinite(value):
+        return 0.0 if value > 0 else None
+    if value > FLOAT32_MAX:
+        return 0.0
+    if value < -FLOAT32_MAX:
+        return None
     value = struct.unpack('<f', struct.pack('<f', value))[0]
     # LAND's own local reader applies this display limit; verified with
     # independent values on both sides of 999%, not a sample/cycle exception.

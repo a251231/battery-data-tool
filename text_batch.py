@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -14,7 +13,8 @@ from openpyxl.utils import get_column_letter
 
 from neware_batch import unique_directory, json_write
 from neware_excel import worksheet_name
-from text_extract import parse_text, find_peaks, validate_ranges
+from neware_extract import safe_filename
+from text_extract import parse_text, find_peaks, validate_ranges, eis_columns, cv_columns
 from batch_statistics import file_statistics
 
 MERGE_MODES = ('全部文件合并', '按类型合并', '每个文件单独')
@@ -38,22 +38,52 @@ def collect_text_files(folder, recursive=True):
                   if p.is_file() and p.suffix.lower() in ('.txt', '.csv', '.tsv'))
 
 
+def _is_relative_to(path, root):
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def text_source_root(source, files):
-    if isinstance(source, (str, Path)): return Path(source).resolve()
-    try: return Path(os.path.commonpath([str(p.parent) for p in files])) if files else None
-    except ValueError: return None  # Files on different drives retain full paths.
+    paths = [Path(p).resolve() for p in files]
+    if isinstance(source, (str, Path)):
+        try:
+            root = Path(source).resolve()
+        except OSError:
+            root = None
+        if root is not None and (not paths or all(p != root and _is_relative_to(p, root) for p in paths)):
+            return root
+    try:
+        return Path(os.path.commonpath([str(p.parent) for p in paths])) if paths else None
+    except ValueError:
+        return None  # Files on different drives retain full paths.
 
 
 def text_identity(file, base):
-    return file.relative_to(base).as_posix() if base is not None else file.as_posix()
+    file = Path(file)
+    if base is not None:
+        try:
+            rel = file.relative_to(base)
+            if rel != Path('.'): return rel.as_posix()
+        except ValueError:
+            try:
+                rel = file.resolve().relative_to(Path(base).resolve())
+                if rel != Path('.'): return rel.as_posix()
+            except (ValueError, OSError):
+                pass
+    return file.as_posix()
 
 
 def table_data(result, options):
     rows, headers = result['rows'], result['headers']
     if result['kind'] == 'EIS':
+        cols = result.get('columns') or eis_columns(headers)
+        z_real, z_imag = cols['z_real'], cols['z_imag']
         if options.get('eis_simple'):
-            return [["Z'/ohm", '-Z"/ohm']] + [[r[1], -r[2]] for r in rows], 1
-        return [headers + ['-Z"/ohm']] + [r + [-r[2]] for r in rows], 1
+            return [["Z'/ohm", '-Z"/ohm']] + [[r[z_real], -r[z_imag]] for r in rows], 1
+        return [headers + ['-Z"/ohm']] + [r + [-r[z_imag]] for r in rows], 1
     if result['kind'] == 'CV' and options.get('cv_split', True):
         cycles, n = result['cycles'], len(headers)
         first, second = [], []
@@ -76,18 +106,23 @@ def add_sheet(workbook, name, rows, header_rows, used):
     sheet = workbook.create_sheet(worksheet_name(name, used))
     for row in rows:
         sheet.append(row)
+    body_font = Font(name='Microsoft YaHei', size=10, color='17324D')
+    header_font = Font(name='Microsoft YaHei', size=10, bold=True, color='FFFFFF')
+    header_fill = PatternFill('solid', fgColor='244568')
+    header_alignment = Alignment(wrap_text=True, vertical='center')
     for row in sheet:
         for cell in row:
             if isinstance(cell.value, str):
                 if len(cell.value) > 32767: raise ValueError('单个文本单元格超过 Excel 字符上限。')
                 cell.data_type = 's'  # Source text beginning '=' remains literal.
-            cell.font = Font(name='Microsoft YaHei', size=10, color='17324D')
             if cell.row <= header_rows:
-                cell.font = Font(name='Microsoft YaHei', size=10, bold=True, color='FFFFFF')
-                cell.fill = PatternFill('solid', fgColor='244568')
-                cell.alignment = Alignment(wrap_text=True, vertical='center')
-            elif isinstance(cell.value, float):
-                cell.number_format = '0.##############'
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = header_alignment
+            else:
+                cell.font = body_font
+                if isinstance(cell.value, float):
+                    cell.number_format = '0.##############'
     for index in range(1, sheet.max_column + 1):
         values = [sheet.cell(r, index).value for r in range(1, min(sheet.max_row, 30) + 1)]
         sheet.column_dimensions[get_column_letter(index)].width = 4 if not any(v is not None for v in values) else 23 if index > 1 else 30
@@ -120,7 +155,12 @@ def save_tables(tables, target):
 
 
 def peak_tables(results, ranges):
-    peaks = [(r['identity'], find_peaks(r['cycles'], ranges)) for r in results if r['kind'] == 'CV']
+    peaks = []
+    for r in results:
+        if r['kind'] != 'CV': continue
+        cols = r.get('columns') or (cv_columns(r['headers']) if r.get('headers') else {'potential': 0, 'current': 1})
+        peaks.append((r['identity'], find_peaks(r['cycles'], ranges,
+                      potential_col=cols['potential'], current_col=cols['current'])))
     max_cycles = max((len(p[0]['values']) for _, p in peaks), default=0)
     tables = []
     for log in (False, True):
@@ -150,7 +190,7 @@ def run_text_batch(folder, output, options=None, *, files=None, cancel=None, on_
     if not kinds: raise ValueError('请至少选择一种文本类型。')
     # The GUI passes an immutable selection snapshot. Keep missing files so
     # they become failures instead of shifting subsequent row identities.
-    files = list(files) if files is not None else collect_text_files(folder, options.get('recursive', True))
+    files = [Path(f) for f in files] if files is not None else collect_text_files(folder, options.get('recursive', True))
     if not files: raise ValueError('文件夹中没有 TXT、CSV 或 TSV 文件。')
     base = text_source_root(folder, files)
     cancel, emit = cancel or threading.Event(), on_event or (lambda _: None)
@@ -180,7 +220,9 @@ def run_text_batch(folder, output, options=None, *, files=None, cancel=None, on_
                 stored['cycle_lengths'] = [len(c) for c in result['cycles']]
                 json_write(cache, stored)
                 table, header_rows = table_data(result, options)
-                group = '文本数据' if merge == MERGE_MODES[0] else result['kind'] + '数据' if merge == MERGE_MODES[1] else f'{index+1:04d}_{file.stem}'
+                group = ('文本数据' if merge == MERGE_MODES[0]
+                         else result['kind'] + '数据' if merge == MERGE_MODES[1]
+                         else f'{index+1:04d}_{safe_filename(file.stem)}')
                 groups.setdefault(group, []).append((result['name'], table, header_rows, item))
                 results.append(result)
                 item.update(status='success', rows=len(result['rows']), cycles=len(result['cycles']), data=str(cache), warnings=result['warnings'])
@@ -194,7 +236,7 @@ def run_text_batch(folder, output, options=None, *, files=None, cancel=None, on_
     for name, group in groups.items():
         try:
             # Prefix guarantees unique filenames even when source stems coincide.
-            target = run / (name[:110] + '.xlsx')
+            target = run / (safe_filename(name[:110]) + '.xlsx')
             mappings = save_tables([(n, rows, h) for n, rows, h, _ in group], target)
             manifest['workbooks'].append(str(target))
             for (_, _, _, item), sheet in zip(group, mappings): item.update(workbook=str(target), sheet_name=sheet)

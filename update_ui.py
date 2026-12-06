@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import queue
+import shutil
 import sys
 import tempfile
 import threading
@@ -20,7 +21,7 @@ class UpdateControls:
         ttk.Label(parent,textvariable=self.status,style='Hint.TLabel',wraplength=178).pack(fill='x',pady=(0,6))
         self.button=ttk.Button(parent,text='检查更新',command=self.action);self.button.pack(fill='x')
         ttk.Checkbutton(parent,text='启动时检查更新',variable=self.auto,command=self.save_auto).pack(anchor='w',pady=(8,0))
-        self.root.after(150,self.poll)
+        self.poll_id=self.root.after(150,self.poll)
 
     def save_auto(self):
         try:self.app.preferences.remember(auto_update=self.auto.get())
@@ -46,6 +47,7 @@ class UpdateControls:
         self.working=True;self.button.configure(state='disabled');self.status.set('正在下载更新…')
         release=self.release
         def work():
+            directory=None
             try:
                 directory=Path(tempfile.mkdtemp(prefix='BatteryDataTool_update_'))
                 last_percent=-1
@@ -54,8 +56,17 @@ class UpdateControls:
                     percent=int(done/total*100)
                     if percent!=last_percent:self.events.put(('progress',percent));last_percent=percent
                 self.events.put(('downloaded',download_release(release,directory,progress)))
-            except Exception as exc:self.events.put(('error',exc))
+            except Exception as exc:
+                if directory:shutil.rmtree(directory,ignore_errors=True)
+                self.events.put(('error',exc))
         threading.Thread(target=work,daemon=True).start()
+
+    def _clear_staged(self):
+        staged,self.staged=self.staged,None
+        if not staged:return
+        parent=Path(staged).parent
+        if parent.name.startswith('BatteryDataTool_update_'):
+            shutil.rmtree(parent,ignore_errors=True)
 
     def install(self):
         feedback=getattr(self.root,'_feedback_dialog',None)
@@ -63,18 +74,32 @@ class UpdateControls:
             self.status.set('等待反馈发送结束后安装');self.button.configure(text='安装更新并重启');return
         if self.app.busy or self.app.text_panel.busy:
             self.status.set('更新已下载，处理结束后点击安装');self.button.configure(text='安装更新并重启');return
+        if not self.staged or not Path(self.staged).is_file():
+            self._clear_staged()
+            self.status.set('已下载的更新文件不存在，请重试更新。')
+            self.button.configure(state='normal',text='重试更新')
+            return
         try:
             self.app.remember_paths(battery_output=self.app.output.get())
             self.app.text_panel.remember_paths()
             plan=prepare_update(self.release,self.staged,sys.executable,os.getpid())
             launch_helper(self.staged,plan)
         except Exception as exc:
-            self.status.set(str(exc) if isinstance(exc,UpdateError) else '无法安装更新，请检查程序目录权限后重试')
+            if isinstance(exc,(UpdateError,FileNotFoundError)) or not Path(self.staged).is_file():
+                self._clear_staged()
+                self.status.set(str(exc) if isinstance(exc,UpdateError) else '已下载的更新文件不可用，请重试更新。')
+                self.button.configure(state='normal',text='重试更新')
+            else:
+                self.status.set('无法安装更新，请检查程序目录权限后重试')
+                self.button.configure(state='normal',text='安装更新并重启')
             return
+        if self.poll_id is not None:
+            self.root.after_cancel(self.poll_id);self.poll_id=None
         self.root.destroy()
         return True
 
     def poll(self):
+        self.poll_id=None
         try:
             while True:
                 kind,value=self.events.get_nowait()
@@ -91,4 +116,6 @@ class UpdateControls:
                     self.status.set(str(value) if isinstance(value,UpdateError) else '无法连接 GitHub，稍后重试')
                     self.button.configure(state='normal',text='重试更新' if self.release else '检查更新')
         except queue.Empty:pass
-        self.root.after(150,self.poll)
+        try:
+            if self.root.winfo_exists():self.poll_id=self.root.after(150,self.poll)
+        except tk.TclError:pass

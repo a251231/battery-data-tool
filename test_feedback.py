@@ -10,9 +10,10 @@ import time
 import tkinter as tk
 import unittest
 from unittest.mock import patch
+import uuid
 import zipfile
-from feedback_package import create_package, FeedbackError, RECIPIENT
-from feedback_sender import send_feedback, ActivationRequired, SendUnconfirmed, ENDPOINT, TRANSPORT
+from feedback_package import clean_error, create_package, FeedbackError, RECIPIENT
+from feedback_sender import multipart, send_feedback, ActivationRequired, SendUnconfirmed, REFERER, TRANSPORT
 from neware_app import ExtractorApp
 from test_app_preferences import cancel_callbacks
 
@@ -72,7 +73,10 @@ class FeedbackTests(unittest.TestCase):
             receipt=send_feedback(package,consent=True)
             self.assertEqual(receipt['status'],'accepted')
             request=factory.return_value.open.call_args.args[0]
+            self.assertEqual(RECIPIENT,'2315379890@qq.com')
             self.assertEqual(request.full_url,'https://formsubmit.co/'+RECIPIENT)
+            self.assertEqual(request.get_header('Referer'),'https://github.com/a251231/battery-data-tool')
+            self.assertEqual(REFERER,'https://github.com/a251231/battery-data-tool')
             self.assertNotIn('/ajax/',request.full_url)
             message=BytesParser(policy=policy.default).parsebytes(
                 ('Content-Type: '+request.get_header('Content-type')+'\r\nMIME-Version: 1.0\r\n\r\n').encode()+request.data)
@@ -92,7 +96,7 @@ class FeedbackTests(unittest.TestCase):
 
     def test_standard_upload_page_requires_visible_success_and_handles_activation(self):
         package=create_package(self.manifest,[2])
-        accepted=b'<html><h1>Thanks!</h1><p>The form was submitted successfully. Return to original site: <a href="https://github.com/culture-medium/battery-data-tool">GitHub</a></p></html>'
+        accepted=b'<html><h1>Thanks!</h1><p>The form was submitted successfully. Return to original site: <a href="https://github.com/a251231/battery-data-tool">GitHub</a></p></html>'
         rejected=[b'<h1>Thanks!</h1>',b'<h1>Error</h1><p>Try again</p>',
                   b'<script><h1>Thanks!</h1><p>The form was submitted successfully.</p></script>',
                   b'<h1>Thanks!</h1><p>The form was NOT submitted successfully.</p>']
@@ -105,6 +109,67 @@ class FeedbackTests(unittest.TestCase):
         with patch('feedback_sender.build_opener') as factory:
             factory.return_value.open.return_value=io.BytesIO(b'<h1>Almost There</h1><p>Please activate your form.</p>')
             with self.assertRaises(ActivationRequired):send_feedback(package,consent=True)
+
+    def test_clean_error_preserves_chinese_reasons_masks_unc_and_sanitizes_omitted_tail(self):
+        cases=[
+            (r'无法读取 C:\Users\alice\data\sample.cex：文件头损坏','无法读取 [本地路径]：文件头损坏'),
+            (r'读取 D:\实验 数据\电池 01\sample 1.cex，第 3 圈异常（电压越界）','读取 [本地路径]，第 3 圈异常（电压越界）'),
+            (r'打开 C:\Users\alice\a.cex 失败，权限不足','打开 [本地路径] 失败，权限不足'),
+            (r'Cannot parse C:\Users\alice\a.cex: invalid header','Cannot parse [本地路径]: invalid header'),
+            ("OSError: [Errno 2] No such file: 'C:\\Users\\alice\\my folder\\a.cex'","OSError: [Errno 2] No such file: '[本地路径]'"),
+            (r'无法访问 \\fileserver\share\lab\sample.cex：拒绝访问','无法访问 [本地路径]：拒绝访问'),
+            (r'读取 \\192.168.1.10\my share\sub dir\a.ndax 失败，连接超时','读取 [本地路径] 失败，连接超时'),
+            ('详见 https://github.com/a251231/battery-data-tool/releases','详见 https://github.com/a251231/battery-data-tool/releases'),
+        ]
+        for raw,expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_error(raw,{}),expected)
+
+        raw_tail_error=r'读取 C:\Users\secret\tail.cex（以及 \\srv\share\ref.cex）：第 3 圈累计容量无效'
+        self.manifest['entries'][1].pop('error',None)
+        self.manifest['entries'][1]['tail_cycle_omitted']=True
+        self.manifest['entries'][1]['omitted_tail']={'cycle':3,'error':raw_tail_error}
+        source=Path(self.manifest['entries'][1]['source'])
+        unnormalized=source.parent/'..' /source.parent.name/source.name
+        self.manifest['entries'][1]['source']=str(unnormalized)
+        self.manifest['land_modes']={str(source.resolve()).casefold():'charge'}
+
+        package=create_package(self.manifest,[1])
+        # Original manifest must never be mutated in place.
+        self.assertEqual(self.manifest['entries'][1]['omitted_tail']['error'],raw_tail_error)
+        with zipfile.ZipFile(package['path']) as archive:
+            info=json.loads(archive.read('反馈信息.json'))['files'][0]
+            self.assertEqual(info['statistics_mode'],'charge')
+            self.assertNotIn(r'C:\Users\secret',info['omitted_tail']['error'])
+            self.assertNotIn(r'\\srv\share',info['omitted_tail']['error'])
+            self.assertIn('第 3 圈累计容量无效',info['omitted_tail']['error'])
+            self.assertIn('第 3 圈累计容量无效',info['error'])
+
+        # Also remains compatible with non-resolved keys in land_modes.
+        self.manifest['land_modes']={str(unnormalized).casefold():'discharge'}
+        package=create_package(self.manifest,[1])
+        with zipfile.ZipFile(package['path']) as archive:
+            info=json.loads(archive.read('反馈信息.json'))['files'][0]
+            self.assertEqual(info['statistics_mode'],'discharge')
+
+    def test_multipart_rejects_header_injection_and_avoids_boundary_collision(self):
+        for bad_key in ('bad"name','bad\rname','bad\nname',''):
+            with self.subTest(key=bad_key),self.assertRaises(FeedbackError):
+                multipart({bad_key:'v'},'a.zip',b'zip')
+        for bad_name in ('a"b.zip','a\rb.zip','a\nb.zip','中文.zip',''):
+            with self.subTest(filename=bad_name),self.assertRaises(FeedbackError):
+                multipart({'k':'v'},bad_name,b'zip')
+        first=uuid.UUID(int=1);second=uuid.UUID(int=2)
+        payload=b'prefix BatteryFeedback'+first.hex.encode('ascii')+b' suffix'
+        with patch('feedback_sender.uuid.uuid4',side_effect=[first,second]):
+            body,content_type=multipart({'note':'hello'},'feedback.zip',payload)
+        self.assertIn(second.hex,content_type)
+        self.assertNotIn(first.hex,content_type)
+        message=BytesParser(policy=policy.default).parsebytes(
+            ('Content-Type: '+content_type+'\r\nMIME-Version: 1.0\r\n\r\n').encode()+body)
+        attachments=[part for part in message.iter_parts() if part.get_filename()]
+        self.assertEqual(len(attachments),1)
+        self.assertEqual(attachments[0].get_payload(decode=True),payload)
 
 
 class FeedbackUiTests(unittest.TestCase):
@@ -164,6 +229,45 @@ class FeedbackUiTests(unittest.TestCase):
         self.assertIsNone(dialog.receipt);self.assertIn('未确认',dialog.status.get())
         self.assertTrue(Path(dialog.package['path']).is_file())
         self.assertFalse(self.manifest.get('feedback_receipts'))
+        dialog.close()
+
+    def test_missing_original_shows_copied_file_size_instead_of_missing_notice(self):
+        copied_dir=self.base/'out'/'提取失败文件';copied_dir.mkdir(parents=True)
+        copy_path=copied_dir/'same.cex';copy_path.write_bytes(b'x'*20480)
+        original0=Path(self.manifest['entries'][0]['source'])
+        original2=Path(self.manifest['entries'][2]['source'])
+        original0.unlink();original2.unlink()
+        self.manifest['failed_file_copies']={'directory':str(copied_dir),'copied':[{'source':str(original0),'copy':str(copy_path)}]}
+        dialog=self.dialog()
+        size0=dialog.tree.set('0','size')
+        size2=dialog.tree.set('2','size')
+        self.assertIn('MB',size0)
+        self.assertNotIn('原文件不在',size0)
+        self.assertEqual(size2,'原文件不在')
+        dialog.close()
+
+    def test_cancel_during_packaging_sets_cancel_event_and_skips_upload(self):
+        started=threading.Event()
+        def slow_package(manifest,indices,*,reply_to='',note='',cancel=None,progress=None):
+            started.set()
+            deadline=time.monotonic()+5
+            while not cancel.is_set() and time.monotonic()<deadline:
+                time.sleep(.01)
+            raise FeedbackError('已取消打包。')
+        dialog=self.dialog()
+        with patch('feedback_ui.create_package',side_effect=slow_package), \
+             patch('feedback_ui.send_feedback') as send:
+            dialog.send_button.invoke()
+            self.assertTrue(started.wait(5))
+            # Closing while busy must remain blocked.
+            dialog.close()
+            self.assertTrue(dialog.window.winfo_exists())
+            dialog.cancel_button.invoke()
+            self.assertTrue(dialog.cancel.is_set())
+            self.wait(dialog)
+            send.assert_not_called()
+        self.assertIn('已取消打包',dialog.status.get())
+        self.assertEqual(str(dialog.send_button['state']),'normal')
         dialog.close()
 
 

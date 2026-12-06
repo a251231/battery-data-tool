@@ -9,9 +9,9 @@ import queue
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
-from neware_batch import DEFAULT_COLUMNS, collect_files, json_write, run_batch
+from neware_batch import collect_files, run_batch
 from neware_excel import export_workbook
 from neware_extract import EXTRACTOR_VERSION
 from battery_view import build_view
@@ -244,7 +244,11 @@ class ExtractorApp:
             if not self.output.get().strip():
                 self.status.set('未选择保存位置，文件列表保留。')
                 return
-        output = Path(self.output.get().strip()).expanduser().resolve()
+        try:
+            output = Path(self.output.get().strip()).expanduser().resolve()
+        except OSError as exc:
+            messagebox.showerror('保存位置无效', str(exc), parent=self.root)
+            return
         self.remember_paths(battery_output=output)
         self.refresh()
         for i in range(len(self.files)):
@@ -318,7 +322,7 @@ class ExtractorApp:
                     self.show_selection()
                     if manifest["excel_error"]:
                         self.last_error = manifest["excel_error"]
-                        self.status.set(summary_text(manifest['statistics']) + ' · Excel 保存失败')
+                        self.status.set(summary_text(manifest['statistics'], stopped=manifest['cancelled'], skipped=manifest['skipped']) + ' · Excel 保存失败')
                         self.detail.set(manifest["excel_error"] + "；可点击“另存所选列”重试。")
                     for i in self.run_indices[len(manifest["entries"]):]:
                         self.tree.set(str(i), "status", "未处理")
@@ -388,6 +392,10 @@ class ExtractorApp:
         if self.busy or self.text_panel.busy:
             self.detail.set("请先停止后续文件，等待当前文件完成后再关闭。")
             self.text_panel.detail.set("请先停止后续文件，等待当前文件完成后再关闭。")
+            return
+        if getattr(self, 'updater', None) and self.updater.working:
+            self.detail.set('正在检查或下载更新，请稍后再关闭程序。')
+            self.text_panel.detail.set('正在检查或下载更新，请稍后再关闭程序。')
             return
         self.remember_paths(battery_output=self.output.get())
         self.text_panel.remember_paths()

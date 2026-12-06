@@ -59,7 +59,7 @@ class FileTable(tk.Canvas):
         sizes = list(self.widths)
         sizes[0] = max(230, width-self.check_width-sum(sizes[1:]))
         self._total_width = self.check_width+sum(sizes)
-        self._left = min(self._left, max(0, self._total_width-width))
+        self._left = max(0, min(self._left, max(0, self._total_width - width)))
         x = self.check_width-self._left; self._positions = []
         for size in sizes:
             self._positions.append((x, size)); x += size
@@ -84,8 +84,11 @@ class FileTable(tk.Canvas):
         text = str(text)
         if '失败' in text or '需确认' in text or 'error' in tags:
             bg, fg, symbol = '#FFE9E9', '#D74347', '!'
+        elif 'warning' in tags:
+            bg, fg, symbol = '#FFF3DF', '#A96B13', '!'
+            if text == '完成': text = '已完成'
         elif text.startswith(('完成','已完成')):
-            bg, fg, symbol = ('#FFF3DF','#A96B13','!') if 'warning' in tags else ('#E2F6ED','#14805B','✓')
+            bg, fg, symbol = '#E2F6ED', '#14805B', '✓'
             if text == '完成': text = '已完成'
         elif '正在' in text or '保存' in text:
             bg, fg, symbol = '#E8F1FF', '#2269D4', '•'

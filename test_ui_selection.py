@@ -151,5 +151,44 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(str(self.app.start_button['state']),'normal')
         self.assertEqual(str(self.app.text_panel.start_button['state']),'normal')
 
+    def test_cancel_with_excel_failure_preserves_stopped_and_skipped_status(self):
+        panel, _ = self.load(False)
+        panel.tree.selection_set('1', '3')
+        def stop_after_first(*args, **kwargs):
+            emit = kwargs['on_event']
+            def event(value):
+                emit(value)
+                if value['type'] == 'file_done': kwargs['cancel'].set()
+            kwargs['on_event'] = event
+            return run_batch(*args, **kwargs)
+        with patch('neware_app.run_batch', side_effect=stop_after_first), \
+             patch('neware_batch.export_workbook', side_effect=OSError('Excel locked')):
+            panel.start(); self.wait(panel)
+        self.assertIn('已停止', panel.status.get())
+        self.assertIn('未处理 1', panel.status.get())
+        self.assertIn('Excel 保存失败', panel.status.get())
+        self.assertIn('Excel locked', panel.detail.get())
+        self.assertEqual(panel.tree.set('3', 'status'), '未处理')
+
+    def test_text_folder_subset_preserves_relative_subpath_and_scrolls_on_reading(self):
+        source = self.base / 'text_root'
+        sub_a, sub_b = source / '子目录A', source / '子目录B'
+        sub_a.mkdir(parents=True); sub_b.mkdir(parents=True)
+        (sub_a / 'a.txt').write_text('x,y\n1,2\n3,4', encoding='utf-8')
+        (sub_b / 'b.txt').write_text('x,y\n5,6\n7,8', encoding='utf-8')
+        panel = self.app.text_panel
+        panel.input.set(str(source))
+        panel.scan_folder()
+        panel.tree.selection_set('0')
+        seen = []
+        original_see = panel.tree.see
+        def track_see(item):
+            seen.append(item)
+            return original_see(item)
+        with patch.object(panel.tree, 'see', side_effect=track_see):
+            panel.start(); self.wait(panel)
+        self.assertEqual(panel.manifest['entries'][0]['identity'], '子目录A/a.txt')
+        self.assertIn('0', seen)
+
 
 if __name__ == '__main__':unittest.main()
