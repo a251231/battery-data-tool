@@ -28,10 +28,6 @@ jobs:
   build-windows-exe:
     name: Build & Verify Windows x64 EXE
     runs-on: windows-latest
-    env:
-      # 避免 windows-latest 默认 C:\Users\RUNNER~1\... 8.3 短路径与 Path.resolve() 长路径不一致
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     defaults:
       run:
         shell: pwsh
@@ -55,6 +51,10 @@ jobs:
       - name: Read and validate version
         id: meta
         run: |
+          # 使用规范化长路径作为 TEMP/TMP，避免 windows-latest 默认 RUNNER~1 短路径导致路径比较失配
+          $resolvedTemp = python -c "import os; from pathlib import Path; print(Path(os.environ['RUNNER_TEMP']).resolve())"
+          "TEMP=$resolvedTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$resolvedTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $version = python -c "from neware_extract import EXTRACTOR_VERSION; print(EXTRACTOR_VERSION)"
           if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') {
             throw "无效版本号: $version"
