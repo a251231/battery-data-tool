@@ -28,6 +28,10 @@ jobs:
   build-windows-exe:
     name: Build & Verify Windows x64 EXE
     runs-on: windows-latest
+    env:
+      # 避免 windows-latest 默认 C:\Users\RUNNER~1\... 8.3 短路径与 Path.resolve() 长路径不一致
+      TEMP: ${{ runner.temp }}
+      TMP: ${{ runner.temp }}
     defaults:
       run:
         shell: pwsh
