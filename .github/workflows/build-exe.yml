@@ -1,0 +1,230 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '构建完成后同时发布/更新对应版本的 GitHub Release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-windows-exe:
+    name: Build & Verify Windows x64 EXE
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-build.txt
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Read and validate version
+        id: meta
+        run: |
+          $version = python -c "from neware_extract import EXTRACTOR_VERSION; print(EXTRACTOR_VERSION)"
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "无效版本号: $version"
+          }
+          $tag = "v$version"
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne $tag) {
+            throw "Git 标签 (${{ github.ref_name }}) 与代码版本 ($tag) 不一致。"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Build version: $version ($tag)"
+
+      - name: Run unit tests
+        run: python -m unittest discover -v
+
+      - name: Build standalone EXE with PyInstaller
+        run: .\build_integrated.ps1 -Python python
+
+      - name: Package release assets and update.json
+        env:
+          BUILD_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_TAG: ${{ steps.meta.outputs.tag }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          @'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import zipfile
+
+          version = os.environ["BUILD_VERSION"]
+          tag = os.environ["BUILD_TAG"]
+          repo = os.environ["REPO_SLUG"]
+
+          root = Path.cwd()
+          raw_exe = root / "release_build" / f"BatteryDataTool_{version.replace('.', '')}.exe"
+          if not raw_exe.is_file():
+              raise SystemExit(f"未找到打包输出: {raw_exe}")
+
+          out_dir = root / "release_build" / "dist"
+          if out_dir.exists():
+              shutil.rmtree(out_dir)
+          out_dir.mkdir(parents=True)
+
+          exe_name = f"BatteryDataTool-{version}-Windows-x64.exe"
+          zip_name = f"BatteryDataTool-{version}-Windows-x64.zip"
+          exe_path = out_dir / exe_name
+          zip_path = out_dir / zip_name
+          shutil.copy2(raw_exe, exe_path)
+
+          def sha256_hex(path: Path) -> str:
+              digest = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          exe_sha_lower = sha256_hex(exe_path)
+          exe_sha_upper = exe_sha_lower.upper()
+          exe_size = exe_path.stat().st_size
+
+          inner_sha = f"{exe_sha_upper}  电池数据处理工具.exe\r\n"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              zf.write(exe_path, "电池数据处理工具.exe")
+              zf.write(root / "使用说明.txt", "使用说明.txt")
+              zf.write(root / "README.md", "README.md")
+              zf.write(root / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")
+              zf.writestr("SHA256.txt", inner_sha.encode("utf-8"))
+              for lic in sorted((root / "许可证").rglob("*")):
+                  if lic.is_file():
+                      zf.write(lic, lic.relative_to(root).as_posix())
+
+          zip_sha_upper = sha256_hex(zip_path).upper()
+          (out_dir / "SHA256.txt").write_text(
+              f"{exe_sha_upper}  {exe_name}\r\n{zip_sha_upper}  {zip_name}\r\n",
+              encoding="utf-8",
+          )
+
+          update_manifest = {
+              "tag_name": tag,
+              "draft": False,
+              "prerelease": False,
+              "assets": [
+                  {
+                      "name": exe_name,
+                      "state": "uploaded",
+                      "size": exe_size,
+                      "digest": f"sha256:{exe_sha_lower}",
+                      "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{exe_name}",
+                  }
+              ],
+          }
+          (out_dir / "update.json").write_text(
+              json.dumps(update_manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          print(f"Packaged: {exe_name} ({exe_size} bytes), {zip_name}, SHA256.txt, update.json")
+          '@ | python -
+
+      - name: Smoke test packaged EXE and update manifest
+        env:
+          BUILD_VERSION: ${{ steps.meta.outputs.version }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          @'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import app_update
+
+          version = os.environ["BUILD_VERSION"]
+          repo = os.environ["REPO_SLUG"]
+          out_dir = Path("release_build") / "dist"
+          exe = out_dir / f"BatteryDataTool-{version}-Windows-x64.exe"
+          update_json = out_dir / "update.json"
+
+          assert app_update.is_windows_x64(exe), "产物不是有效的 Windows x64 PE 可执行文件"
+
+          manifest = json.loads(update_json.read_text(encoding="utf-8"))
+          if repo == app_update.REPOSITORY:
+              release = app_update.parse_release(manifest, "0.0.0")
+              assert release is not None
+              assert release.version == version
+              assert release.size == exe.stat().st_size
+              assert release.sha256 == app_update.sha256(exe)
+
+          with tempfile.TemporaryDirectory(prefix="exe_smoke_") as tmp:
+              tmp_path = Path(tmp)
+              in_dir = tmp_path / "in"
+              out_run = tmp_path / "out"
+              in_dir.mkdir()
+              (in_dir / "sample.csv").write_text("编号,电压,电流\n001,0.10,0.001\n002,0.20,0.002\n", encoding="utf-8")
+              proc = subprocess.run(
+                  [str(exe), "--text-folder", str(in_dir), "--out", str(out_run)],
+                  timeout=120,
+              )
+              assert proc.returncode == 0, f"EXE 冒烟测试退出码异常: {proc.returncode}"
+              runs = list(out_run.glob("文本转换_*"))
+              assert len(runs) == 1, f"未生成预期输出目录: {list(out_run.iterdir())}"
+              batch = json.loads((runs[0] / "批次记录.json").read_text(encoding="utf-8"))
+              assert batch["success"] == 1 and batch["failed"] == 0 and not batch["excel_errors"], batch
+              assert len(batch["workbooks"]) == 1 and Path(batch["workbooks"][0]).is_file()
+          print("Packaged EXE smoke test passed.")
+          '@ | python -
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BatteryDataTool-${{ steps.meta.outputs.version }}-Windows-x64
+          path: release_build/dist/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $assets = Get-ChildItem -LiteralPath 'release_build/dist' -File | ForEach-Object { $_.FullName }
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $env:TAG *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+          if ($exists) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --title "v$env:VERSION" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "发布 GitHub Release 失败" }

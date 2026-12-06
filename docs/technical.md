@@ -31,14 +31,16 @@ py -3.12 -m venv .build-venv
 .\build_integrated.ps1
 ```
 
-生成文件位于 `release_build/BatteryDataTool_053.exe`，PyInstaller 会收集 TkDnD 本地库及第三方许可证。
+生成文件位于 `release_build/BatteryDataTool_<版本号>.exe`（如当前 0.5.7 为 `release_build/BatteryDataTool_057.exe`），PyInstaller 会收集 TkDnD 本地库及第三方许可证。
+
+仓库同时配置了 GitHub Actions 工作流（`.github/workflows/build-exe.yml`）：推送到 `main`、发起 PR 或手动触发时会自动在 `windows-latest` 上运行单元测试、打包单文件 EXE 并上传构件；推送匹配代码版本的 `v*.*.*` 标签（或手动勾选发布开关）时会自动创建/更新 GitHub Release 并上传 `BatteryDataTool-<版本号>-Windows-x64.exe`、`.zip`、`SHA256.txt` 与供在线更新使用的 `update.json`。
 
 ## 测试与验证范围
 
 不依赖实验数据的测试：
 
 ```powershell
-.\.build-venv\Scripts\python.exe -m unittest test_neware_extract.LogicTests test_neware_batch test_app_preferences test_land_energy test_land_recovery test_land_terminal test_batch_feedback test_ui_layout -v
+.\.build-venv\Scripts\python.exe -m unittest discover -v
 ```
 
 0.5.3 未修改提取核心。当前可用的 16 份原始文件共 **4,684 圈**，与已核验的 0.5.0 输出逐圈一致；默认和全字段工作簿共 **54,251 个数值单元格**逐项核对。另 4 份历史原始文件已不在原路径，因此没有计入本次重测。
