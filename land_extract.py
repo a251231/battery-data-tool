@@ -32,6 +32,18 @@ class CexRecordError(ExtractionError):
 
 
 FLOAT32_MAX = struct.unpack('<f', b'\xff\xff\x7f\x7f')[0]
+PLATEAU_VOLTAGE_V = 3.2
+
+
+def _track_plateau_3p2v(step, voltage_V, capacity_Ah, previous=None):
+    if step['mode'] != 0x75 or 'plateau_3p2v_Ah' in step:
+        return
+    if voltage_V < PLATEAU_VOLTAGE_V:
+        if previous is not None and previous['voltage_V'] > voltage_V:
+            frac = (previous['voltage_V'] - PLATEAU_VOLTAGE_V) / (previous['voltage_V'] - voltage_V)
+            step['plateau_3p2v_Ah'] = previous['capacity_Ah'] + frac * (capacity_Ah - previous['capacity_Ah'])
+        else:
+            step['plateau_3p2v_Ah'] = capacity_Ah
 
 
 def percentage(numerator, denominator):
@@ -271,8 +283,10 @@ def _read_cex_v5(blob, metadata, *, collect_runs=False):
                 if capacity_Ah < previous['capacity_Ah'] or time_ms < previous['time_raw']:
                     raise CexRecordError(f'CEX 工步内累计容量回退或时间倒退，偏移 {offset}。', offset, 'measurement_rewind')
                 note_energy_decrease(metadata, previous, point, step_offset=step['offset'])
+                _track_plateau_3p2v(step, voltage_V, capacity_Ah, previous)
             else:
                 step['first'] = point
+                _track_plateau_3p2v(step, voltage_V, capacity_Ah, None)
             step['last'] = point
             step['records'] += 1
             records += 1
@@ -315,6 +329,9 @@ def read_cex(blob, *, metadata=None, collect_runs=False):
     if len(blob) % 16:
         raise CexRecordError('CEX 末条记录被截断，请等待文件写入完成。', len(blob)//16*16, 'truncated_record')
     voltage_scale = current_scale_mA = 5 / 16128
+    v_range_hdr = ranges[0]
+    voltage_scale_read = (5 / 16128 if layout == 'counter16'
+                          else ((v_range_hdr & 0x0fff) or 5) / (32256.0 if (v_range_hdr & 0xe000) == 0xe000 else 16128.0))
     offset, records, blocks = 64, 0, 0
     steps, references = [], []
     step, cycle_marker = None, None
@@ -399,7 +416,8 @@ def read_cex(blob, *, metadata=None, collect_runs=False):
                 raise CexRecordError(f'CEX 充放电方向与记录电流不一致，偏移 {bad_offset}。', bad_offset, 'current_direction')
             point = {'offset': offset, 'time_raw': time_raw, 'capacity_Ah': capacity, 'energy_Wh': energy,
                      'raw_capacity': raw_capacity, 'raw_energy': raw_energy,
-                     'voltage_raw': voltage, 'current_raw': current}
+                     'voltage_raw': voltage, 'current_raw': current,
+                     'voltage_V': voltage * voltage_scale_read}
             if (step['mode'] == 0x75 and current >= 0) or (step['mode'] == 0x76 and current <= 0):
                 step['terminal_current_mismatch'] = point
             if step['mode'] == 0x70:
@@ -424,6 +442,8 @@ def read_cex(blob, *, metadata=None, collect_runs=False):
                 if (decreasing_capacity or (decreasing_time and not resume_tick)) and not checkpoint:
                     raise CexRecordError(f'CEX 工步内累计容量回退或时间倒退，偏移 {offset}。', offset, 'measurement_rewind')
                 if checkpoint:
+                    if 'plateau_3p2v_Ah' in step and point['voltage_V'] >= PLATEAU_VOLTAGE_V and capacity < step['plateau_3p2v_Ah']:
+                        step.pop('plateau_3p2v_Ah', None)
                     # A file cut during recovery has ambiguous native endpoint
                     # behavior. Require later data in this step to reach the
                     # pre-pause time AND capacity before accepting the step.
@@ -447,8 +467,10 @@ def read_cex(blob, *, metadata=None, collect_runs=False):
                     metadata['rest_resume_time_adjustments'].append({'offset': offset,
                         'previous_offset': previous['offset'], 'previous_time_raw': previous['time_raw'],
                         'time_raw': time_raw, 'status_events': list(pending_status)})
+                _track_plateau_3p2v(step, point['voltage_V'], capacity, previous)
             else:
                 step['first'] = point
+                _track_plateau_3p2v(step, point['voltage_V'], capacity, None)
             recovery = step.get('_resume_pending')
             if recovery and time_raw >= recovery['time_raw'] and capacity >= recovery['capacity_Ah']:
                 step.pop('_resume_pending')
@@ -594,6 +616,23 @@ def _extract_blob_with_context(blob, path, *, cycle_mode, collect_runs=False):
             retention = energy_retention = 0.0
         efficiency = percentage(qdis, qch) if first_mode == CHARGE else percentage(qch, qdis)
         if not (charge and discharge): efficiency = 0.0
+        qdis_main = discharge[0][0]['last']['capacity_Ah'] if discharge else 0.0
+        main_efficiency = percentage(qdis_main, qch) if first_mode == CHARGE else percentage(qch, qdis_main)
+        if not (charge and discharge): main_efficiency = 0.0
+        q_3p2v_Ah, ratio_3p2v = None, None
+        if discharge and qdis > 0:
+            q_offset = 0.0
+            for g in discharge:
+                for seg in g:
+                    if 'plateau_3p2v_Ah' in seg:
+                        q_3p2v_Ah = q_offset + seg['plateau_3p2v_Ah']
+                        break
+                if q_3p2v_Ah is not None:
+                    break
+                q_offset += g[-1]['last']['capacity_Ah']
+            if q_3p2v_Ah is None:
+                q_3p2v_Ah = qdis
+            ratio_3p2v = max(0.0, min(100.0, q_3p2v_Ah / qdis * 100.0))
         rows.append({'cycle': index, 'charge_specific_capacity_mAh_g': qch * 1000 / mass_g if mass_g else None,
                      'discharge_specific_capacity_mAh_g': qdis * 1000 / mass_g if mass_g else None,
                      'charge_capacity_mAh': qch * 1000, 'discharge_capacity_mAh': qdis * 1000,
@@ -601,6 +640,10 @@ def _extract_blob_with_context(blob, path, *, cycle_mode, collect_runs=False):
                      'charge_specific_energy_Wh_kg': ech * 1000 / mass_g if mass_g else None,
                      'discharge_specific_energy_Wh_kg': edis * 1000 / mass_g if mass_g else None,
                      'capacity_retention_percent': retention, 'energy_retention_percent': energy_retention,
+                     'main_discharge_specific_capacity_mAh_g': qdis_main * 1000 / mass_g if mass_g else None,
+                     'main_discharge_capacity_mAh': qdis_main * 1000,
+                     'main_discharge_efficiency_percent': main_efficiency,
+                     'discharge_3p2v_ratio_percent': ratio_3p2v,
                      'charge_energy_Wh': ech, 'discharge_energy_Wh': edis,
                      'charge_energy_mWh': ech * 1000, 'discharge_energy_mWh': edis * 1000,
                      'has_both_directions': bool(charge and discharge),

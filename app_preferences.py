@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 KEYS = {'battery_input', 'battery_output', 'text_input', 'text_output'}
-FLAGS = {'auto_update', 'skip_bad_last_cycle'}
+FLAGS = {'auto_update', 'skip_bad_last_cycle', 'replicate_summary'}
 
 
 class Preferences:

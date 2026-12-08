@@ -25,4 +25,7 @@ def read_cell(path, *, cycle_mode='auto', allow_tail_skip=True):
     if suffix == '.cex':
         from land_extract import read_land_cell
         return read_land_cell(path, cycle_mode=cycle_mode, allow_tail_skip=allow_tail_skip)
-    raise ExtractionError('请选择新威 .ndax 或蓝电 .cex 文件。')
+    if suffix == '.json':
+        from cell_model import load_extracted_json
+        return load_extracted_json(path)
+    raise ExtractionError('请选择新威 .ndax、蓝电 .cex 或导出的 .json 文件。')

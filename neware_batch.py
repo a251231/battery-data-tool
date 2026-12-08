@@ -10,10 +10,12 @@ from typing import Callable
 from neware_columns import DEFAULT_COLUMNS, selected_columns
 from neware_excel import export_workbook
 from neware_extract import EXTRACTOR_VERSION, safe_filename
-from battery_extract import extract, EXTENSIONS
+from battery_extract import extract, read_cell, EXTENSIONS
 from battery_schema import profile, available_columns
+from cell_model import cell_to_json_dict
 from land_statistics import StatisticsChoiceRequired
 from batch_statistics import file_statistics
+from replicate_summary import summarize_entries
 
 
 def collect_files(paths: list[Path], recursive: bool = True) -> list[Path]:
@@ -46,14 +48,44 @@ def json_write(path: Path, data: dict):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
-def save_result(result: dict, run_directory: Path, columns=None) -> dict:
+def _build_embedded_plot_profile(result: dict) -> dict | None:
+    raw_source = result.get("source_file")
+    if not raw_source:
+        return None
+    source_path = Path(raw_source)
+    if not source_path.is_file() or source_path.suffix.lower() not in EXTENSIONS:
+        return None
+    try:
+        audit = result.get("audit") or {}
+        policy = audit.get("statistics_policy") or {}
+        if result.get("format") == "land_cex":
+            mode = policy.get("mode", "auto") if policy.get("source") == "explicit_user_choice" else "auto"
+            allow_tail = bool(audit.get("tail_cycle_omitted", True))
+        else:
+            mode = audit.get("cycle_mode", "auto")
+            if mode not in ("auto", "charge", "discharge"):
+                mode = "auto"
+            allow_tail = True
+        cell = read_cell(source_path, cycle_mode=mode, allow_tail_skip=allow_tail)
+        return cell_to_json_dict(cell)
+    except Exception:
+        return None
+
+
+def save_result(result: dict, run_directory: Path, columns=None, *, plot_profile: dict | None = None) -> dict:
     columns = selected_columns(columns)
     schema = profile(result)
     columns = available_columns(columns, schema)
     name = safe_filename(result["sample_name"]["value"])
     folder = unique_directory(run_directory / "原始提取记录", name)
     data_path = folder / f"{name}.extracted.json"
-    json_write(data_path, result)
+    payload = dict(result)
+    embedded = plot_profile if plot_profile is not None else payload.get("plot_profile")
+    if embedded is None:
+        embedded = _build_embedded_plot_profile(result)
+    if embedded is not None:
+        payload["plot_profile"] = embedded
+    json_write(data_path, payload)
     single_direction = [row["cycle"] for row in result["cycles"] if not row["has_both_directions"]]
     policy = result['audit'].get('statistics_policy')
     efficiency = ('效率 = 放电容量 / 充电容量 × 100%。'
@@ -70,7 +102,8 @@ def save_result(result: dict, run_directory: Path, columns=None) -> dict:
              "Excel 输出列：" + "、".join(schema['headers'][i] for i in columns),
              "循环统计：" + ("放电优先" if result['audit']['cycle_first_direction'] == "discharge" else "充电优先"),
              efficiency, schema['retention_note'],
-             "完整 JSON 保留未舍入值、统计口径、源文件哈希及来源记录。"]
+             "完整 JSON 保留未舍入值、统计口径、源文件哈希、来源记录与紧凑作图曲线。",
+             "导出的 .extracted.json 与批次记录.json 可直接导入「曲线作图」重新绘图。"]
     if policy:
         notes.append('口径来源：' + ('用户为该文件指定' if policy['source'] == 'explicit_user_choice' else
                                   f"文件内设置（标志 {policy['header_value']:#04x}，已核验格式映射）"))
@@ -115,11 +148,13 @@ def save_result(result: dict, run_directory: Path, columns=None) -> dict:
 
 def run_batch(files: list[Path], output: Path, *, cycle_mode: str = "auto",
               columns=None, land_modes: dict[str, str] | None = None,
-              allow_tail_skip=True,
+              allow_tail_skip=True, replicate_summary: str = "auto",
               cancel: threading.Event | None = None,
               on_event: Callable[[dict], None] | None = None) -> dict:
     if not files:
         raise ValueError("请先选择包含 .ndax 或 .cex 的文件夹。")
+    if replicate_summary not in ("auto", "all", "off"):
+        raise ValueError("无效的平行样汇总模式。")
     columns = selected_columns(columns)
     land_modes = {str(Path(path).resolve()).casefold(): mode for path, mode in (land_modes or {}).items()}
     if any(mode not in ('auto', 'charge', 'discharge') for mode in land_modes.values()):
@@ -131,6 +166,8 @@ def run_batch(files: list[Path], output: Path, *, cycle_mode: str = "auto",
                 "run_directory": str(run_directory), "cycle_mode": cycle_mode,
                 "land_modes": land_modes,
                 "allow_tail_skip": allow_tail_skip,
+                "replicate_summary_mode": replicate_summary,
+                "replicate_summary": [],
                 "selected_columns": list(columns),
                 "workbook": None, "excel_error": None, "excel_sheets": [],
                 "total": len(files), "success": 0, "failed": 0, "cancelled": False,
@@ -161,8 +198,11 @@ def run_batch(files: list[Path], output: Path, *, cycle_mode: str = "auto",
         emit({"type": "workbook_started"})
         workbook_path = run_directory / "循环数据.xlsx"
         try:
-            manifest["excel_sheets"] = export_workbook(manifest["entries"], workbook_path, columns)
+            manifest["excel_sheets"] = export_workbook(
+                manifest["entries"], workbook_path, columns, replicate_summary=replicate_summary
+            )
             manifest["workbook"] = str(workbook_path)
+            manifest["replicate_summary"] = summarize_entries(manifest["entries"], mode=replicate_summary)
             for mapping in manifest["excel_sheets"]:
                 manifest["entries"][mapping["index"]]["sheet_name"] = mapping["sheet_name"]
         except Exception as exc:

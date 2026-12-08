@@ -149,7 +149,8 @@ class Series:
 
     def __post_init__(self) -> None:
         if not self.label:
-            self.label = default_name(self.cell.path)
+            json_label = self.cell.info.get("json_label") if isinstance(self.cell.info, dict) else None
+            self.label = str(json_label).strip() if json_label else default_name(self.cell.path)
         if self.mass_mg is None:
             self.mass_mg = getattr(self.cell, "mass_mg", None)
 
@@ -1217,10 +1218,30 @@ def build(kind: str, series: Sequence[Series], opts: dict | None = None) -> Figu
             FigureCanvasAgg(fig)
             msg = "请先添加数据文件"
             return FigureResult(fig, [], [msg], [msg], style_rc, [], [], cjk)
-        res = BUILDERS[kind](series, o)
+        skipped_summary: list[str] = []
+        active_series = list(series)
+        if kind != "cycling":
+            waveform = [s for s in series if not s.cell.info.get("summary_only")]
+            skipped_summary = [s.label for s in series if s.cell.info.get("summary_only")]
+            if not waveform:
+                warn_rc = rc(o["font_size"], True)
+                with apply_style(warn_rc):
+                    fig = Figure(figsize=(float(o["panel_w_cm"]) * CM, float(o["panel_h_cm"]) * CM))
+                    FigureCanvasAgg(fig)
+                    ax = fig.add_subplot(111)
+                    ax.axis("off")
+                    msg = "所选旧版 JSON 仅含逐圈汇总，不支持该类波形图，请切换到「循环性能」图。"
+                    ax.text(0.5, 0.5, msg, ha="center", va="center", fontsize=11, color="#5B6B82", wrap=True)
+                return FigureResult(fig, [], [msg], [msg], warn_rc, [], [ax], True)
+            active_series = waveform
+        res = BUILDERS[kind](active_series, o)
 
     res.axes = [ax for ax in res.fig.axes if ax.get_visible()]
     res.cjk = cjk
+    if skipped_summary:
+        msg = f"已跳过仅含循环汇总的旧版 JSON：{'、'.join(skipped_summary)}"
+        if msg not in res.warnings:
+            res.warnings.append(msg)
     for s in series:
         for w in getattr(s.cell, "warnings", ()):
             text = f"{s.label}：{w}"

@@ -110,7 +110,11 @@ def build_view(app, root, directory, version, modes):
     app.metrics_button=ttk.Button(body,text='更多指标 ▾',style='Quiet.TButton',command=toggle_fields)
     app.metrics_button.grid(row=2,column=0,sticky='w',pady=(8,0))
     app.field_vars,app.field_buttons={},[]
-    labels=('循环号','充电比容量（mAh/g）','放电比容量（mAh/g）','充放电效率（%）','充电能量','放电能量','容量保持率（%）','能量保持率（蓝电）')
+    labels=(
+        '循环号','充电比容量（mAh/g）','放电比容量（mAh/g）','充放电效率（%）',
+        '充电能量 / 比能量','放电能量 / 比能量','容量保持率（%）','能量保持率（蓝电）',
+        '主放电比容量（不含补放）','主放电效率（%）','3.2V 平台占比（%）',
+    )
     for i,label in enumerate(labels):
         variable=tk.BooleanVar(value=i in DEFAULT_COLUMNS); app.field_vars[i]=variable
         button=ttk.Checkbutton(fields if i<4 else extras,text=label,variable=variable,command=app.fields_changed)
@@ -127,7 +131,7 @@ def build_view(app, root, directory, version, modes):
     app.settings_button=ttk.Button(body,text='更多设置 ▾',style='Quiet.TButton',command=app.toggle_settings)
     app.settings_button.grid(row=10,column=0,sticky='w')
     app.advanced_window=tk.Toplevel(root); app.advanced_window.withdraw(); app.advanced_window.transient(root)
-    app.advanced_window.title('电池文件 · 更多设置'); app.advanced_window.geometry('590x320')
+    app.advanced_window.title('电池文件 · 更多设置'); app.advanced_window.geometry('590x370')
     app.advanced_window.protocol('WM_DELETE_WINDOW',app.advanced_window.withdraw)
     advanced=inner(app.advanced_window,padding=24); advanced.pack(fill='both',expand=True)
     ttk.Label(advanced,text='新威循环统计',style='Section.TLabel').grid(row=0,column=0,sticky='w',padx=(0,24),pady=12)
@@ -142,8 +146,14 @@ def build_view(app, root, directory, version, modes):
         app.fields_changed()
     app.tail_skip_box=ttk.Checkbutton(advanced,text='尾圈异常时保留前面完整循环（蓝电）',variable=app.skip_bad_last_cycle,command=tail_option_changed)
     app.tail_skip_box.grid(row=2,column=0,columnspan=2,sticky='w',pady=8)
-    ttk.Label(advanced,text='仅在尾圈边界可确认时跳过；中间错误仍会提示失败。\n单个蓝电文件的循环口径在「更多操作」中设置。',style='CardHint.TLabel').grid(row=3,column=0,columnspan=2,sticky='w',pady=8)
-    ttk.Button(advanced,text='完成',style='Primary.TButton',command=app.advanced_window.withdraw).grid(row=4,column=1,sticky='e',pady=8)
+    app.replicate_summary=tk.BooleanVar(value=app.preferences.get_flag('replicate_summary',True))
+    def replicate_option_changed():
+        app.remember_paths(replicate_summary=app.replicate_summary.get())
+        app.fields_changed()
+    app.replicate_summary_box=ttk.Checkbutton(advanced,text='自动导出平行样去极值汇总表（剔除首圈最高/最低通道）',variable=app.replicate_summary,command=replicate_option_changed)
+    app.replicate_summary_box.grid(row=3,column=0,columnspan=2,sticky='w',pady=8)
+    ttk.Label(advanced,text='仅在尾圈边界可确认时跳过；中间错误仍会提示失败。\n单个蓝电文件的循环口径在「更多操作」中设置。',style='CardHint.TLabel').grid(row=4,column=0,columnspan=2,sticky='w',pady=8)
+    ttk.Button(advanced,text='完成',style='Primary.TButton',command=app.advanced_window.withdraw).grid(row=5,column=1,sticky='e',pady=8)
     app.start_button=ttk.Button(settings.actions,text='▶  开始提取',command=app.start,style='Large.TButton'); app.start_button.pack(fill='x')
     app.stop_button=ttk.Button(settings.actions,text='停止后续文件',command=app.stop,state='disabled')
     app.open_button=ttk.Button(settings.actions,text='打开 Excel',image=icon(root,'open',size=20),compound='left',command=app.open_results,state='disabled')

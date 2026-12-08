@@ -2,6 +2,7 @@
 from pathlib import Path
 import tkinter as tk
 
+from cell_model import expand_plot_paths
 from neware_batch import collect_files
 from text_batch import collect_text_files
 
@@ -23,25 +24,37 @@ def receive_drop(app, data):
     try:
         paths = [Path(p) for p in app.root.tk.splitlist(data)]
         battery = collect_files(paths, app.recursive.get())
+        plot_all = expand_plot_paths(paths, app.recursive.get()) if plot_panel is not None else []
+        plot_json = [p for p in plot_all if p.suffix.lower() == '.json']
         text = collect_text_files(paths, app.text_panel.recursive.get())
         current = app.notebook.index('current')
-        if not battery and not text:
+        if not battery and not text and not plot_json:
             panel = app.text_panel if current == 2 else (plot_panel if current == 1 and plot_panel is not None else app)
-            panel.detail.set('没有可添加的文件：支持 NDAX、CEX、TXT、CSV、TSV。')
+            panel.detail.set('没有可添加的文件：支持 NDAX、CEX、导出 JSON、TXT、CSV、TSV。')
             return 'refuse_drop'
-        if current == 1 and plot_panel is not None and battery:
-            plot_panel.add_paths(battery)
+        if current == 1 and plot_panel is not None and plot_all:
+            plot_panel.add_paths(plot_all)
             if text:
                 app.text_panel.add_paths(text)
             app.notebook.select(1)
-            message = f'已向曲线作图添加 {len(battery)} 个电池文件' + (f'，向 TXT 转 Excel 添加 {len(text)} 个文本文件' if text else '') + '。'
+            message = f'已向曲线作图添加 {len(plot_all)} 个文件' + (f'，向 TXT 转 Excel 添加 {len(text)} 个文本文件' if text else '') + '。'
             app.status.set(message)
             app.text_panel.status.set(message)
             return 'copy'
         if battery: app.add_paths(battery)
+        if plot_json and plot_panel is not None: plot_panel.add_paths(plot_json)
         if text: app.text_panel.add_paths(text)
-        app.notebook.select(0 if battery else 2)
-        message = f'已添加电池文件 {len(battery)} 个、文本文件 {len(text)} 个；重复文件自动忽略。'
+        if battery:
+            app.notebook.select(0)
+        elif plot_json and plot_panel is not None:
+            app.notebook.select(1)
+        else:
+            app.notebook.select(2)
+        parts = []
+        if battery: parts.append(f'电池文件 {len(battery)} 个')
+        if plot_json: parts.append(f'作图 JSON {len(plot_json)} 个')
+        if text: parts.append(f'文本文件 {len(text)} 个')
+        message = '已添加' + '、'.join(parts) + '；重复文件自动忽略。'
         app.status.set(message); app.text_panel.status.set(message)
         return 'copy'
     except (OSError, ValueError, tk.TclError) as exc:

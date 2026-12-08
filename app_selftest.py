@@ -5,7 +5,7 @@ import time
 from unittest.mock import patch
 
 from openpyxl import load_workbook
-from battery_schema import profile, available_columns, display_values
+from battery_schema import FIELD_LABELS, profile, available_columns, display_values
 from neware_batch import json_write, DEFAULT_COLUMNS
 
 
@@ -61,7 +61,7 @@ def run_selftest(app, args):
     for tab in app.notebook.tabs(): app.notebook.select(tab); root.update_idletasks()
     app.notebook.select(0)
     assert native_drop(app, args.batch) == 'copy'
-    initial = tuple(range(8)) if args.all_columns else DEFAULT_COLUMNS
+    initial = tuple(range(len(FIELD_LABELS))) if args.all_columns else DEFAULT_COLUMNS
     assert app.current_columns() == initial
     start_without_prompt(app)
     wait_for(root, app)
@@ -112,9 +112,12 @@ def run_selftest(app, args):
             guide_pictures+=1
             if index<len(app.help_guide.steps)-1: app.help_guide.next_button.invoke()
     workbook = load_workbook(target)
-    for sheet, entry in zip(workbook, manifest['entries']):
+    all_cols = tuple(range(len(FIELD_LABELS)))
+    for entry in manifest['entries']:
+        sheet = workbook[entry['sheet_name']]
         schema = profile(json.loads(Path(entry['data']).read_text(encoding='utf-8')))
-        assert list(next(sheet.values)) == schema['headers']
+        expected_headers = [schema['headers'][i] for i in available_columns(all_cols, schema)]
+        assert list(next(sheet.values)) == expected_headers
     workbook.close()
     for button in app.field_buttons: button.invoke()
     assert not app.current_columns() and str(app.actions_menu.entrycget('另存所选列', 'state')) == 'disabled'

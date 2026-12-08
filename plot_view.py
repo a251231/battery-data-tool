@@ -226,7 +226,7 @@ def build_plot_view(panel) -> None:
 
     panel.empty_hint = ttk.Label(
         list_wrap,
-        text="拖入 .cex / .ndax 文件，或点击上方添加（最多 10 个）",
+        text="拖入 .cex / .ndax / 导出 .json，或点击上方添加（最多 10 个）",
         style="CardHint.TLabel",
         justify="center",
     )
@@ -304,7 +304,7 @@ def build_plot_view(panel) -> None:
     status_bar = ttk.Frame(main, style="Soft.TFrame", padding=(14, 10))
     status_bar.grid(row=5, column=0, sticky="ew", pady=(10, 0))
     status_bar.columnconfigure(0, weight=1)
-    panel.status = tk.StringVar(value="就绪 · 添加或拖入 .cex / .ndax 文件开始作图")
+    panel.status = tk.StringVar(value="就绪 · 添加或拖入 .cex / .ndax / 导出 .json 开始作图")
     status_label = ttk.Label(status_bar, textvariable=panel.status, style="Soft.TLabel", wraplength=520, justify="left")
     status_label.grid(row=0, column=0, sticky="w")
     status_bar.bind("<Configure>", lambda e: status_label.configure(wraplength=max(200, e.width - 28)), add="+")

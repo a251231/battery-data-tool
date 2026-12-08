@@ -32,7 +32,7 @@ from cell_model import CellData, assemble
 HEADERS = ["循环号", "充电比容量(mAh/g)", "放电比容量(mAh/g)", "充放电效率(%)",
            "充电能量(Wh)", "放电能量(Wh)", "容量保持率(%)"]
 PRECISION = [0, 2, 2, 2, 6, 6, 2]
-EXTRACTOR_VERSION = "0.6.0"
+EXTRACTOR_VERSION = "0.6.1"
 CHARGE = {1, 3, 7, 9, 27}
 DISCHARGE = {2, 8, 10, 19, 20, 26}
 PASSIVE = {4, 5, 13, 21, 22}
@@ -478,15 +478,24 @@ def _aggregate_v17(parsed: dict, mass_mg: float, metadata: dict, cycle_mode: str
     cycle_totals = [Fraction(0)] * 4
     cycle_dirs: set[str] = set()
     endpoints: list[dict] = []
+    main_discharge: Fraction | None = None
+    cycle_q_3p2v: float | None = None
+    cycle_has_voltage = False
     first_direction = None if cycle_mode == "auto" else cycle_mode
     last_direction = None
     step_count = 0
+    V_all = parsed["V"]
 
     def finish_cycle():
-        nonlocal cycle_totals, cycle_dirs, endpoints
+        nonlocal cycle_totals, cycle_dirs, endpoints, main_discharge, cycle_q_3p2v, cycle_has_voltage
         if not cycle_dirs:
             return
         q_chg, q_dchg, e_chg, e_dchg = cycle_totals
+        q_main = main_discharge if main_discharge is not None else Fraction(0)
+        ratio_3p2v = None
+        if cycle_has_voltage and q_dchg > 0:
+            q_hit = float(q_dchg) if cycle_q_3p2v is None else cycle_q_3p2v
+            ratio_3p2v = max(0.0, min(100.0, q_hit / float(q_dchg) * 100.0))
         exact_discharges.append(q_dchg)
         rows.append({
             "cycle": len(rows) + 1,
@@ -496,12 +505,17 @@ def _aggregate_v17(parsed: dict, mass_mg: float, metadata: dict, cycle_mode: str
             "charge_energy_Wh": float(e_chg / 1000),
             "discharge_energy_Wh": float(e_dchg / 1000),
             "capacity_retention_percent": None,
+            "main_discharge_specific_capacity_mAh_g": float(q_main / mass_g),
+            "main_discharge_capacity_mAh": float(q_main),
+            "main_discharge_efficiency_percent": float(q_chg / q_main * 100) if q_main else None,
+            "discharge_3p2v_ratio_percent": ratio_3p2v,
             "charge_capacity_mAh": float(q_chg),
             "discharge_capacity_mAh": float(q_dchg),
             "has_both_directions": cycle_dirs == {"charge", "discharge"},
             "source_step_endpoints": endpoints,
         })
         cycle_totals, cycle_dirs, endpoints = [Fraction(0)] * 4, set(), []
+        main_discharge, cycle_q_3p2v, cycle_has_voltage = None, None, False
 
     for a, b in zip(bnd[:-1], bnd[1:]):
         a_i, b_i = int(a), int(b)
@@ -535,6 +549,23 @@ def _aggregate_v17(parsed: dict, mass_mg: float, metadata: dict, cycle_mode: str
                 Fraction(str(R["ec"][last])) * 1000,
                 Fraction(str(R["ed"][last])) * 1000,
             ]
+            if direction == "discharge":
+                prior_dchg = float(cycle_totals[1])
+                if main_discharge is None:
+                    main_discharge = precise[1]
+                cycle_has_voltage = True
+                if cycle_q_3p2v is None:
+                    v_seg = V_all[a_i:b_i]
+                    q_seg = qd_mAh[a_i:b_i]
+                    below = np.flatnonzero(v_seg < 3.2)
+                    if len(below):
+                        pos = int(below[0])
+                        if pos > 0 and v_seg[pos - 1] > v_seg[pos]:
+                            frac = float((v_seg[pos - 1] - 3.2) / (v_seg[pos - 1] - v_seg[pos]))
+                            q_hit = float(q_seg[pos - 1] + frac * (q_seg[pos] - q_seg[pos - 1]))
+                        else:
+                            q_hit = float(q_seg[pos])
+                        cycle_q_3p2v = prior_dchg + q_hit
             for k, val in enumerate(precise):
                 cycle_totals[k] += val
             cycle_dirs.add(direction)
@@ -591,9 +622,14 @@ def aggregate_records(records, mass_mg: float, cycle_mode: str = "auto") -> tupl
     native_values: set[int] = set()
     first_timestamp = None
     endpoints = []
+    main_discharge: Fraction | None = None
+    cycle_q_3p2v: float | None = None
+    cycle_has_voltage = False
+    step_q_3p2v: float | None = None
+    step_has_voltage = False
 
     def finish_step(rec):
-        nonlocal step_count
+        nonlocal step_count, main_discharge, cycle_q_3p2v, cycle_has_voltage, step_q_3p2v, step_has_voltage
         step_count += 1
         if rec.direction:
             # Accumulate original integer counters as exact rational numbers.
@@ -603,6 +639,14 @@ def aggregate_records(records, mass_mg: float, cycle_mode: str = "auto") -> tupl
                 precise = [n * factor for n in rec.raw_totals]
             else:
                 precise = [Fraction(str(n)) for n in rec.totals]
+            if rec.direction == "discharge":
+                prior_dchg = float(cycle_totals[1])
+                if main_discharge is None:
+                    main_discharge = precise[1]
+                if step_has_voltage:
+                    cycle_has_voltage = True
+                    if cycle_q_3p2v is None and step_q_3p2v is not None:
+                        cycle_q_3p2v = prior_dchg + step_q_3p2v
             for k, v in enumerate(precise):
                 cycle_totals[k] += v
             cycle_dirs.add(rec.direction)
@@ -610,12 +654,18 @@ def aggregate_records(records, mass_mg: float, cycle_mode: str = "auto") -> tupl
                               "step_index": rec.step, "status": rec.status,
                               "raw_cycle_counter": rec.native_cycle,
                               "capacity_mAh_energy_mWh": list(rec.totals)})
+        step_q_3p2v, step_has_voltage = None, False
 
     def finish_cycle():
-        nonlocal cycle_totals, cycle_dirs, endpoints
+        nonlocal cycle_totals, cycle_dirs, endpoints, main_discharge, cycle_q_3p2v, cycle_has_voltage
         if not cycle_dirs:
             return
         q_chg, q_dchg, e_chg, e_dchg = cycle_totals
+        q_main = main_discharge if main_discharge is not None else Fraction(0)
+        ratio_3p2v = None
+        if cycle_has_voltage and q_dchg > 0:
+            q_hit = float(q_dchg) if cycle_q_3p2v is None else cycle_q_3p2v
+            ratio_3p2v = max(0.0, min(100.0, q_hit / float(q_dchg) * 100.0))
         exact_discharges.append(q_dchg)
         rows.append({"cycle": len(rows) + 1,
                      "charge_specific_capacity_mAh_g": float(q_chg / mass_g),
@@ -624,10 +674,15 @@ def aggregate_records(records, mass_mg: float, cycle_mode: str = "auto") -> tupl
                      "charge_energy_Wh": float(e_chg / 1000),
                      "discharge_energy_Wh": float(e_dchg / 1000),
                      "capacity_retention_percent": None,
+                     "main_discharge_specific_capacity_mAh_g": float(q_main / mass_g),
+                     "main_discharge_capacity_mAh": float(q_main),
+                     "main_discharge_efficiency_percent": float(q_chg / q_main * 100) if q_main else None,
+                     "discharge_3p2v_ratio_percent": ratio_3p2v,
                      "charge_capacity_mAh": float(q_chg), "discharge_capacity_mAh": float(q_dchg),
                      "has_both_directions": cycle_dirs == {"charge", "discharge"},
                      "source_step_endpoints": endpoints})
         cycle_totals, cycle_dirs, endpoints = [Fraction(0)] * 4, set(), []
+        main_discharge, cycle_q_3p2v, cycle_has_voltage = None, None, False
 
     for rec in records:
         count += 1
@@ -651,6 +706,15 @@ def aggregate_records(records, mass_mg: float, cycle_mode: str = "auto") -> tupl
             if direction == first_direction and last_direction not in (None, first_direction):
                 finish_cycle()
             last_direction = direction
+            if direction == "discharge" and rec.voltage_V is not None:
+                step_has_voltage = True
+                if step_q_3p2v is None and rec.voltage_V < 3.2:
+                    if (previous is not None and not new_step and previous.voltage_V is not None
+                            and previous.voltage_V > rec.voltage_V):
+                        frac = (previous.voltage_V - 3.2) / (previous.voltage_V - rec.voltage_V)
+                        step_q_3p2v = previous.totals[1] + frac * (rec.totals[1] - previous.totals[1])
+                    else:
+                        step_q_3p2v = rec.totals[1]
         previous = rec
     if previous is None:
         raise ExtractionError("没有可用的充放电记录。")

@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox
 from neware_batch import collect_files, run_batch
 from neware_excel import export_workbook
 from neware_extract import EXTRACTOR_VERSION
+from battery_schema import FIELD_LABELS
 from battery_view import build_view
 from app_preferences import Preferences
 from file_drop import register_drop
@@ -57,8 +58,9 @@ class ExtractorApp:
         self.field_count.set(f"已选 {len(columns)} 项" if columns else "请至少勾选一项字段。")
         has_results = self.last_manifest and self.last_manifest["success"] > 0
         self.actions_menu.entryconfigure('另存所选列', state="normal" if has_results and columns and not self.busy else "disabled")
-        extra = sum(self.field_vars[i].get() for i in range(4, 8))
-        custom = self.mode.get() != '自动' or not self.recursive.get() or not self.skip_bad_last_cycle.get()
+        extra = sum(self.field_vars[i].get() for i in range(4, len(self.field_vars)))
+        custom = (self.mode.get() != '自动' or not self.recursive.get()
+                  or not self.skip_bad_last_cycle.get() or not self.replicate_summary.get())
         self.settings_button.configure(text='更多设置 · 自定义' if custom else '更多设置 ▾')
         if not self.extra_fields_open:
             self.metrics_button.configure(text=f'更多指标（已选 {extra} 项）▾' if extra else '更多指标 ▾')
@@ -66,6 +68,10 @@ class ExtractorApp:
         labels = ('充电容量（mAh）','放电容量（mAh）') if bases == {'absolute'} else (
             ('充电容量 / 比容量','放电容量 / 比容量') if 'absolute' in bases else ('充电比容量（mAh/g）','放电比容量（mAh/g）'))
         for i,label in enumerate(labels,1): self.field_buttons[i].configure(text=label)
+        if len(self.field_buttons) > 8:
+            main_label = ('主放电容量（不含补放，mAh）' if bases == {'absolute'} else
+                          '主放电容量 / 比容量（不含补放）' if 'absolute' in bases else '主放电比容量（不含补放）')
+            self.field_buttons[8].configure(text=main_label)
         self.update_actions()
         if hasattr(self, "start_button") and not self.busy:
             self.start_button.configure(state="normal" if columns else "disabled")
@@ -134,7 +140,8 @@ class ExtractorApp:
             messagebox.showerror("保存失败", str(exc), parent=self.root)
 
     def save_workbook(self, path):
-        mappings = export_workbook(self.last_manifest["entries"], path, self.current_columns())
+        rep_mode = 'auto' if self.replicate_summary.get() else 'off'
+        mappings = export_workbook(self.last_manifest["entries"], path, self.current_columns(), replicate_summary=rep_mode)
         self.last_workbook = Path(path)
         self.output.set(str(Path(path).parent))
         self.remember_paths(battery_output=Path(path).parent)
@@ -213,7 +220,7 @@ class ExtractorApp:
     def set_busy(self, value):
         self.busy = value
         self.tree.selection_locked = value
-        for button in self.edit_buttons + self.field_buttons + [self.browse_button, self.start_button, self.recursive_box, self.tail_skip_box, self.output_entry, self.settings_button, self.more_button, self.metrics_button]:
+        for button in self.edit_buttons + self.field_buttons + [self.browse_button, self.start_button, self.recursive_box, self.tail_skip_box, self.replicate_summary_box, self.output_entry, self.settings_button, self.more_button, self.metrics_button]:
             button.configure(state="disabled" if value else "normal")
         self.mode_box.configure(state="disabled" if value else "readonly")
         self.stop_button.configure(state="normal" if value else "disabled")
@@ -264,11 +271,14 @@ class ExtractorApp:
         files, mode, columns = [self.files[i] for i in self.run_indices], CYCLE_MODES[self.mode.get()], self.current_columns()
         land_modes = {str(p): self.land_modes.get(str(p), 'auto') for p in files if p.suffix.lower() == '.cex'}
         allow_tail_skip = self.skip_bad_last_cycle.get()
+        replicate_mode = 'auto' if self.replicate_summary.get() else 'off'
 
         def work():
             try:
                 run_batch(files, output, cycle_mode=mode, land_modes=land_modes,
-                          columns=columns, allow_tail_skip=allow_tail_skip, cancel=self.cancel, on_event=self.events.put)
+                          columns=columns, allow_tail_skip=allow_tail_skip,
+                          replicate_summary=replicate_mode,
+                          cancel=self.cancel, on_event=self.events.put)
             except Exception as exc:
                 self.events.put({"type": "fatal", "error": f"{type(exc).__name__}: {exc}"})
         threading.Thread(target=work, daemon=True).start()
@@ -422,6 +432,7 @@ def main() -> int:
     parser.add_argument("--cycle-mode", choices=["auto", "charge", "discharge"], default="auto")
     parser.add_argument("--all-columns", action="store_true", help="输出该文件支持的全部字段")
     parser.add_argument('--strict-cex', action='store_true', help='蓝电尾圈异常时整份报错，不跳过尾圈')
+    parser.add_argument('--replicate-summary', choices=['auto', 'all', 'off'], default='auto', help='平行样去极值汇总模式')
     parser.add_argument("--text-folder", type=Path)
     parser.add_argument("--gui-smoke-test", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument('--apply-update',type=Path,help=argparse.SUPPRESS)
@@ -434,7 +445,9 @@ def main() -> int:
     if args.batch and not args.gui_smoke_test:
         if args.out is None: parser.error("--batch 需要 --out")
         manifest = run_batch(collect_files(args.batch), args.out, cycle_mode=args.cycle_mode,
-                             columns=tuple(range(8)) if args.all_columns else None, allow_tail_skip=not args.strict_cex)
+                             columns=tuple(range(len(FIELD_LABELS))) if args.all_columns else None,
+                             allow_tail_skip=not args.strict_cex,
+                             replicate_summary=args.replicate_summary)
         if sys.stdout is not None: print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return 0 if manifest["failed"] == 0 and not manifest["excel_error"] else 2
     if args.text_folder and not args.gui_smoke_test:

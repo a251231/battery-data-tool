@@ -31,7 +31,7 @@ py -3.12 -m venv .build-venv
 .\build_integrated.ps1
 ```
 
-生成文件位于 `release_build/BatteryDataTool_<版本号>.exe`（如当前 0.6.0 为 `release_build/BatteryDataTool_060.exe`），PyInstaller 会收集 TkDnD 本地库、`PIL.ImageTk`、`matplotlib.backends.backend_agg` 及第三方许可证，并显式排除 `PySide6`/`PyQt5`/`PyQt6`/`scipy`/`pandas`/`IPython`/`pytest`/`matplotlib.tests`/`numpy.testing` 等无关重型模块以控制体积。
+生成文件位于 `release_build/BatteryDataTool_<版本号>.exe`（如当前 0.6.1 为 `release_build/BatteryDataTool_061.exe`），PyInstaller 会收集 TkDnD 本地库、`PIL.ImageTk`、`matplotlib.backends.backend_agg` 及第三方许可证，并显式排除 `PySide6`/`PyQt5`/`PyQt6`/`scipy`/`pandas`/`IPython`/`pytest`/`matplotlib.tests`/`numpy.testing` 等无关重型模块以控制体积。
 
 仓库同时配置了 GitHub Actions 工作流（`.github/workflows/build-exe.yml`）：推送到 `main`、发起 PR 或手动触发时会自动在 `windows-latest` 上运行单元测试、打包单文件 EXE 并上传构件；推送匹配代码版本的 `v*.*.*` 标签（或手动勾选发布开关）时会自动创建/更新 GitHub Release 并上传 `BatteryDataTool-<版本号>-Windows-x64.exe`、`.zip`、`SHA256.txt` 与供在线更新使用的 `update.json`。
 
@@ -60,7 +60,7 @@ py -3.12 -m venv .build-venv
 - `neware_app.py`：程序入口。
 - `cell_model.py`：统一逐点电化学数据模型（`CellData` / `Step`，约定每步 `Q`/`E` 从 0 起步表示本步增量）。
 - `battery_extract.py`、`neware_extract.py`、`land_extract.py`、`land_statistics.py`、`land_tail.py`：新威（v2 / v17）与蓝电（16B / v5.0 32B）原始数据读取、循环口径核对、尾圈兜底及统一逐点读取 (`read_cell`)。
-- `neware_batch.py`、`neware_excel.py`：批处理、数值列和工作表导出。
+- `neware_batch.py`、`neware_excel.py`、`replicate_summary.py`：批处理、数值列、工作表导出与平行样去极值均值汇总。
 - `plot_textfmt.py`、`plot_analysis.py`、`plot_style.py`、`plot_figures.py`、`plot_export.py`：纯 Python（零 Qt/pyplot 依赖、线程安全）科研数据分析与作图引擎（4 类图表、dQ/dV、PNG/SVG/PDF/EPS/TIFF 原子保存、Origin 友好 Excel 导出及 Win32 `CF_DIB` 剪贴板复制）。
 - `text_extract.py`、`text_batch.py`：文本读取、CV 分圈/找峰及 Excel 写入。
 - `battery_view.py`、`plot_panel.py`、`plot_view.py`、`text_panel.py`、`text_view.py`、`help_guide.py`、`ui_common.py`、`ui_table.py`：界面、曲线作图工作区与图解说明。
@@ -85,6 +85,13 @@ py -3.12 -m venv .build-venv
 - **构建与运行依赖**：`requirements-build.txt` 新增锁定兼容 Windows x64 / Python 3.12 的 `numpy==2.2.6`、`matplotlib==3.10.5`、`pillow==11.3.0`，相应官方许可证全文随程序分发在 `许可证/` 目录。
 - **纯 Python 线程安全架构**：作图引擎（`plot_textfmt.py` / `plot_analysis.py` / `plot_style.py` / `plot_figures.py` / `plot_export.py`，适配自 MIT `GalvaPlot`）零 Qt / PySide6 / `pyplot` 依赖，全部通过 `matplotlib.figure.Figure` + `FigureCanvasAgg` 在样式锁保护下渲染，由后台线程解码与出图，主线程通过 `Pillow` (`PIL.ImageTk`) 缩放预览并在替换或关闭时调用 `FigureResult.close()` 释放内存。
 - **原子导出与剪贴板复制**：图像保存（PNG / SVG / PDF / EPS / TIFF）与作图数据 Excel（各子图 X/Y 曲线列 + 循环指标表 + 文件信息表）均采用同目录临时文件 + `os.replace` 原子写入；Windows 一键复制通过 `Pillow` 生成去掉 14 字节 BMP 文件头的 `CF_DIB` 字节流，并以 64 位安全 `ctypes` 调用 Win32 剪贴板 API，可直接粘贴到 PPT / Word。
+
+## v0.6.1 单工步主放电、3.2V 平台占比、平行样汇总与 JSON 再作图
+
+- **主放电（不含补放）**：每圈除保留原有整圈总放电（含静置后低倍率补放）外，同时记录每圈首个放电工步的容量/比容量（`main_discharge_specific_capacity_mAh_g` / `main_discharge_capacity_mAh`）与对应主放电效率（`main_discharge_efficiency_percent`），覆盖蓝电（16B / 32B v5.0）与新威（v2 / v17）。
+- **3.2V 平台占比**：在每圈放电工步逐点遍历时记录电压首次降至 3.2 V 以下的线性插值累计容量 `Q(V >= 3.2 V)`，按 `Q(V >= 3.2 V) / Q_discharge * 100%` 计算 `discharge_3p2v_ratio_percent`（范围限制在 `[0, 100]`；若全程 ≥ 3.2 V 则为 100%，首点即 < 3.2 V 则为 0%）。
+- **平行样去极值汇总（`replicate_summary.py`）**：自动剥离蓝电通道后缀（`_\d{3}_\d+$`）与新威通道时间戳后缀（`_\d+[_-]\d+[_-]\d+[_-]\d{14}$`），对同组 `>= 2` 通道按首圈主放电容量排序；当 `N >= 3` 时剔除 1 个最低与 1 个最高通道并对中间 `N - 2` 个通道求首圈、第 2 圈及逐圈均值，写入 Excel 末尾的「平行样汇总」工作表与 `批次记录.json` 的 `replicate_summary` 字段（可通过「更多设置」或 CLI `--replicate-summary off|auto|all` 控制）。
+- **导出 JSON 再导入作图（`cell_model.py`）**：`save_result()` 自动在 `.extracted.json` 中内嵌压缩至约 3,000 点以内的保极值 `plot_profile`（强制保留每步首尾、电压极值与 3.2 V 穿越点，并记录精确工步总容量/能量）。通过 `read_cell()` 或「曲线作图」导入 `.extracted.json` / `批次记录.json` 时遵循三层优先级：① 若原 `.cex`/`.ndax` 仍在原路径且 SHA-256 一致，直接全分辨率读取原文件；② 否则还原内嵌 `plot_profile` 离线绘制全部 4 类图表；③ 兼容旧版无 `plot_profile` 的 JSON，自动降级为 `summary_only` 并切换至「循环性能」图。
 
 ## v0.5.7 的验证与尾圈兜底
 

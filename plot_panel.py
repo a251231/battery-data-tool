@@ -14,10 +14,10 @@ from PIL import Image, ImageTk
 import battery_extract
 import plot_export
 import plot_figures
+from cell_model import expand_plot_paths
 from plot_figures import FIG_TYPES, Series
 from plot_style import LINESTYLE_LABELS, PALETTE, PALETTE_NAMES
 from plot_textfmt import shorten_names as shorten_label_names
-from neware_batch import collect_files
 from plot_view import (
     CE_CHOICES,
     CYCLING_METRIC_ITEMS,
@@ -197,7 +197,12 @@ class PlotPanel(ttk.Frame):
             parent=self.winfo_toplevel(),
             title="添加作图文件（最多 10 个）",
             initialdir=self._default_dir("battery_input"),
-            filetypes=[("电池测试文件", "*.cex *.ndax"), ("蓝电 CEX", "*.cex"), ("新威 NDAX", "*.ndax")],
+            filetypes=[
+                ("电池文件与导出 JSON", "*.cex *.ndax *.json"),
+                ("导出的 JSON 记录", "*.json"),
+                ("蓝电 CEX", "*.cex"),
+                ("新威 NDAX", "*.ndax"),
+            ],
         )
         if not selected:
             return
@@ -230,12 +235,12 @@ class PlotPanel(ttk.Frame):
     def add_paths(self, paths) -> int:
         recursive = bool(getattr(self.app, "recursive", None) and self.app.recursive.get())
         try:
-            collected = collect_files([Path(p) for p in paths], recursive)
+            collected = expand_plot_paths([Path(p) for p in paths], recursive)
         except (OSError, ValueError) as exc:
             self.detail.set(f"无法读取所选路径：{exc}")
             return 0
         if not collected:
-            self.detail.set("未找到支持的电池测试文件（.cex / .ndax）。")
+            self.detail.set("未找到支持的作图文件（.cex / .ndax / 导出的 .json）。")
             return 0
 
         existing = {Path(s.cell.path).resolve() for s in self.series} | self._pending_paths
@@ -459,7 +464,7 @@ class PlotPanel(ttk.Frame):
         self._rebuild_file_list(select_index=None)
         self._draw_preview()
         self.detail.set("")
-        self.status.set("就绪 · 添加或拖入 .cex / .ndax 文件开始作图")
+        self.status.set("就绪 · 添加或拖入 .cex / .ndax / 导出 .json 开始作图")
         self._update_busy()
 
     # ------------------------------ 参数与图表切换 ------------------------------
@@ -658,7 +663,10 @@ class PlotPanel(ttk.Frame):
             if not had_files:
                 self._refresh_smart_defaults()
             self._rebuild_file_list(select_index=len(self.series) - 1)
-            self.request_render()
+            if all(s.cell.info.get("summary_only") for s in self.series) and self.kind_var.get() != "cycling":
+                self.set_kind("cycling")
+            else:
+                self.request_render()
         else:
             self._update_busy()
             if errors and not self.series:
@@ -732,7 +740,7 @@ class PlotPanel(ttk.Frame):
         canvas.delete("all")
 
         if self._pil_image is None:
-            text = "正在读取或绘制图表…" if self.busy else "添加或拖入 .cex / .ndax 文件生成曲线"
+            text = "正在读取或绘制图表…" if self.busy else "添加或拖入 .cex / .ndax / 导出 .json 生成曲线"
             canvas.create_text(
                 max(cw, 320) / 2,
                 max(ch, 240) / 2,

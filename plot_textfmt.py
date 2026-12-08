@@ -26,6 +26,8 @@ _MATH_LOCK = threading.Lock()
 def default_name(path: str | os.PathLike[str]) -> str:
     """从文件路径提取简洁的默认样品名，去除常见设备通道与时间戳后缀。"""
     stem = os.path.splitext(os.path.basename(os.fspath(path)))[0]
+    if stem.lower().endswith(".extracted"):
+        stem = stem[:-len(".extracted")]
     return _NEWARE_SUFFIX.sub("", _LAND_SUFFIX.sub("", stem)) or stem
 
 
